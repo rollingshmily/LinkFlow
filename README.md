@@ -41,8 +41,13 @@ macOS 系统只允许设置一个全局默认浏览器，但日常使用中我�
   * 内置常用预设，一键把 Notion、Telegram、Teams、Figma、Zoom 等链接直接拉起原生桌面端。
 * **毛玻璃 HUD 快捷选择器**
   * 默认按住 `Option (⌥)` 点击任意链接即可在鼠标旁唤出毛玻璃选择器，支持数字键 `1–9` 秒开、切换无痕模式、选择 Chrome Profile 或按 `C` 复制净化后的链接。
-* **链接追踪参数自动净化**
-  * 自动剥离 `utm_*`、`fbclid`、`gclid` 以及国内常见的 `spm_id_from`、`vd_source`、`igshid` 等追踪尾巴，并内置域名保护（保留 YouTube `v`/`t`、B 站 `p`/`t`、小红书 `xsec_token` 等功能参数，防误删失效）。
+* **链接追踪参数自动净化（OAuth 认证自动免净化保护）**
+  * 自动剥离 `utm_*`、`fbclid`、`gclid` 以及国内常见的 `spm_id_from`、`vd_source`、`igshid` 等追踪尾巴；
+  * 自动识别并跳过所有 OAuth / 登录回调链接（如 `/oauth`、`/authorize`、`/callback`、`redirect_uri` 等），同时内置域名保护（保留 YouTube `v`/`t`、B 站 `p`/`t`、小红书 `xsec_token` 等功能参数，防误删失效）。
+* **内置自动检查更新 & 一键热替换升级**
+  * 无需手动前往 GitHub 下载安装包：支持启动静默检查与菜单栏/设置页手动检查，发现新版本后直接展示更新日志与下载进度，一键下载、解压、清除隔离标记并无缝替换重启。
+* **`linkflow://` 快捷协议联动**
+  * 支持 `linkflow://open?browser=Safari&url=<编码网址>`、`linkflow://open?hud=1&url=<编码网址>` 与 `linkflow://settings`，可配合 Raycast、快捷指令或浏览器书签栏一键跨浏览器发送当前页面。
 * **全窗口无缝通透毛玻璃 & 规则测试沙盒**
   * 菜单栏常驻、关闭主窗口不占 Dock；主窗口锁定 `active` 通透毛玻璃，切换到其他应用也不退色。
   * 内置规则测试沙盒，无需改系统设置即可模拟验证规则与追踪参数净化效果；支持 JSON 配置导入/导出与开机自启。

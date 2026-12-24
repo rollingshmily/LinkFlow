@@ -302,15 +302,15 @@ public struct TrackingCleanConfig: Codable, Hashable {
     }
 
     public static let defaultParams: [String] = [
-        // 通用 / 海外广告与分析
+        // 通用 / 海外广告与分析（已排除 s/t/ts 等容易与业务冲突的极短参数）
         "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "utm_name",
         "fbclid", "gclid", "gbraid", "wbraid", "dclid", "msclkid", "yclid", "twclid",
         "mc_cid", "mc_eid", "_ga", "_gl", "_hsenc", "_hsmi", "hsCtaTracking",
-        "igshid", "igsh", "si", "s", "t", "feature", "ref_src", "ref_url",
+        "igshid", "igsh", "si", "feature", "ref_src", "ref_url",
         // 国内常见追踪尾巴 (B站/小红书/知乎/淘宝/微博等)
         "spm_id_from", "from_spmid", "vd_source", "is_story_h5", "share_source",
-        "share_medium", "share_plat", "share_session_id", "share_tag", "bbid", "ts",
-        "xsec_source", "xsec_token", "xhsshare", "appuid", "apptime",
+        "share_medium", "share_plat", "share_session_id", "share_tag", "bbid",
+        "xhsshare", "appuid", "apptime",
         "utm_oi", "utm_psn", "spm"
     ]
 }

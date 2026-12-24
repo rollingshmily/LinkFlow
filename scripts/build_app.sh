@@ -32,7 +32,13 @@ echo "==> 5. Ad-hoc codesigning LinkFlow.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/Resources/Info.plist")"
+ZIP_ARCHIVE="$BUILD_DIR/LinkFlow-${VERSION}-macOS-arm64.zip"
+rm -f "$ZIP_ARCHIVE"
+ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_ARCHIVE"
+
 echo "==> Built: $APP_BUNDLE"
+echo "==> Archive: $ZIP_ARCHIVE"
 
 if [[ "${1:-}" == "--install" ]]; then
     echo "==> 6. Installing to /Applications/LinkFlow.app..."

@@ -4,6 +4,18 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var appState: AppState
+    @ObservedObject private var updateManager: UpdateManager
+
+    init(appState: AppState) {
+        self.appState = appState
+        self._updateManager = ObservedObject(wrappedValue: appState.updateManager)
+    }
+
+    private static let checkTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     var body: some View {
         ScrollView {
@@ -11,7 +23,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("通用与净化")
                         .font(.system(size: 22, weight: .bold))
-                    Text("配置系统接管、开机启动、HUD 快捷选择器以及网址追踪参数自动净化")
+                    Text("配置系统接管、自动更新、HUD 快捷选择器以及网址追踪参数净化")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                 }
@@ -50,7 +62,47 @@ struct SettingsView: View {
                     }
                 }
 
-                // 2. 启动与 HUD 快捷选择器
+                // 2. 软件版本与自动更新卡片
+                settingsCard(title: "软件版本与更新", icon: "arrow.triangle.2.circlepath") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text("当前版本：v\(UpdateService.currentAppVersion)")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                    updateStatusPill
+                                }
+                                Text("自动检测 GitHub Releases 新版本，支持一键下载并无感替换重启。")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                NSWorkspace.shared.open(UpdateService.releasesPageURL)
+                            } label: {
+                                Label("GitHub", systemImage: "safari")
+                            }
+
+                            Button {
+                                Task {
+                                    await updateManager.checkForUpdates(userInitiated: true)
+                                }
+                            } label: {
+                                Label("检查更新", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(isCheckingOrBusy)
+                        }
+
+                        Toggle("启动时自动静默检查新版本", isOn: $updateManager.autoCheckEnabled)
+
+                        // 动态更新操作与更新日志区域
+                        updateActionArea
+                    }
+                }
+
+                // 3. 启动与 HUD 快捷选择器
                 settingsCard(title: "运行与快捷选择器（HUD）", icon: "rectangle.grid.3x2") {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle("登录 macOS 时自动在菜单栏后台启动", isOn: Binding(
@@ -95,8 +147,8 @@ struct SettingsView: View {
                     }
                 }
 
-                // 3. 链接追踪参数净化
-                settingsCard(title: "链接追踪参数净化（类似 Velja / ClearURLs）", icon: "sparkles") {
+                // 4. 链接追踪参数净化
+                settingsCard(title: "链接追踪参数净化（OAuth 认证链接自动保护）", icon: "sparkles") {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle("自动剥离网址中的追踪参数（如 utm_*、fbclid、spm_id_from、vd_source 等）", isOn: Binding(
                             get: { appState.config.trackingClean.isEnabled },
@@ -106,7 +158,7 @@ struct SettingsView: View {
                             }
                         ))
 
-                        Text("已内置域名保护机制：自动保留 YouTube 的 v/t/list、B 站的 p/t 及小红书的 xsec_token，防止误删导致页面失效。")
+                        Text("已内置双重保护：① 所有 OAuth / 登录回调链接（如 /oauth、/authorize、redirect_uri 等）自动原样透传；② 自动保留 YouTube 的 v/t/list、B 站的 p/t 及小红书的 xsec_token。")
                             .font(.caption)
                             .foregroundColor(.secondary)
 
@@ -157,7 +209,34 @@ struct SettingsView: View {
                     }
                 }
 
-                // 4. 配置文件管理
+                // 5. 自定义协议与联动
+                settingsCard(title: "linkflow:// 快捷协议联动", icon: "link") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("可配合 Raycast、快捷指令或浏览器书签栏一键跨浏览器发送当前页面：")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+
+                        Text("linkflow://open?browser=Safari&url=<编码后的网址>")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundColor(.primary.opacity(0.88))
+                            .textSelection(.enabled)
+
+                        HStack(spacing: 10) {
+                            Button("复制「发送到 Safari」浏览器书签脚本") {
+                                let bm = "javascript:location.href='linkflow://open?browser=Safari&url='+encodeURIComponent(location.href);"
+                                appState.copyToClipboard(bm)
+                                appState.showBanner("已复制书签脚本，粘贴为 Chrome 书签网址即可一键跳 Safari")
+                            }
+                            Button("复制「弹出选择器」书签脚本") {
+                                let bm = "javascript:location.href='linkflow://open?hud=1&url='+encodeURIComponent(location.href);"
+                                appState.copyToClipboard(bm)
+                                appState.showBanner("已复制书签脚本，点击即可唤出 LinkFlow 选择器")
+                            }
+                        }
+                    }
+                }
+
+                // 6. 配置文件管理
                 settingsCard(title: "本地配置与备份", icon: "doc.text") {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(appState.configStore.configFileURL.path)
@@ -182,6 +261,156 @@ struct SettingsView: View {
             .padding(.horizontal, 20)
             .padding(.top, 6)
             .padding(.bottom, 20)
+        }
+    }
+
+    private var isCheckingOrBusy: Bool {
+        switch updateManager.phase {
+        case .checking, .downloading, .installing: return true
+        default: return false
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusPill: some View {
+        switch updateManager.phase {
+        case .idle:
+            EmptyView()
+        case .checking:
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("正在检查…")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+            }
+        case .upToDate(let date):
+            Text("已是最新版 · \(Self.checkTimeFormatter.string(from: date))")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(.green)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.green.opacity(0.15))
+                .clipShape(Capsule())
+        case .available(let release):
+            Text("有新版本 v\(release.version)")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.green.opacity(0.85))
+                .clipShape(Capsule())
+        case .downloading(_, let progress):
+            Text("下载中 \(Int(progress * 100))%")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.85))
+                .clipShape(Capsule())
+        case .installing:
+            Text("正在安装并重启…")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.orange.opacity(0.85))
+                .clipShape(Capsule())
+        case .failed:
+            Text("检查/更新失败")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.red.opacity(0.8))
+                .clipShape(Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private var updateActionArea: some View {
+        switch updateManager.phase {
+        case .available(let release):
+            VStack(alignment: .leading, spacing: 10) {
+                Divider().opacity(0.5)
+                HStack {
+                    Text("发现新版本：\(release.name)")
+                        .font(.system(size: 13, weight: .semibold))
+                    if let bytes = release.assetSize, bytes > 0 {
+                        Text(String(format: "·  %.2f MB", Double(bytes) / (1024 * 1024)))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button("前往发布页") {
+                        NSWorkspace.shared.open(release.htmlURL)
+                    }
+                    Button("立即下载并自动更新") {
+                        updateManager.startDownloadAndInstall(release)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
+                if !release.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ScrollView {
+                        Text(release.body)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.primary.opacity(0.86))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 110)
+                    .padding(10)
+                    .background(Color.primary.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+        case .downloading(let release, let progress):
+            VStack(alignment: .leading, spacing: 8) {
+                Divider().opacity(0.5)
+                HStack {
+                    Text("正在下载 \(release.assetName ?? "LinkFlow v\(release.version)")…")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Text("\(Int(progress * 100))%")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(.secondary)
+                    Button("取消") {
+                        updateManager.cancelDownload()
+                    }
+                    .controlSize(.small)
+                }
+                ProgressView(value: progress)
+                    .progressViewStyle(.linear)
+            }
+
+        case .installing:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在解压更新包、清除隔离标记并无缝重启 LinkFlow，请稍候…")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+            }
+
+        case .failed(let message):
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundColor(.orange)
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundColor(.primary.opacity(0.88))
+                Spacer()
+                Button("前往 GitHub 下载") {
+                    NSWorkspace.shared.open(UpdateService.releasesPageURL)
+                }
+                .controlSize(.small)
+            }
+            .padding(10)
+            .background(Color.orange.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+        default:
+            EmptyView()
         }
     }
 

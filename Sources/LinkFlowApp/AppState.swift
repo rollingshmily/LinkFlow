@@ -63,8 +63,10 @@ final class AppState: ObservableObject {
 
     let configStore: ConfigStore
     let sourceResolver: SourceAppResolver
+    let updateManager: UpdateManager
 
     var onRequestShowHUD: ((RouteEvaluationResult) -> Void)?
+    var onRequestShowWindow: ((SidebarTab?) -> Void)?
     var onMenuStateChanged: (() -> Void)?
 
     private var recentEventKeys: [(key: String, date: Date)] = []
@@ -72,6 +74,7 @@ final class AppState: ObservableObject {
     init(configStore: ConfigStore = ConfigStore()) {
         self.configStore = configStore
         self.sourceResolver = SourceAppResolver()
+        self.updateManager = UpdateManager()
 
         let browsers = BrowserScanner.scanInstalledBrowsers()
         let apps = BrowserScanner.scanInstalledApplications()
@@ -383,9 +386,68 @@ final class AppState: ObservableObject {
         }
         recentEventKeys.append((dedupKey, now))
 
+        // 支持 linkflow:// 自定义协议联动（Raycast / 快捷指令 / 浏览器书签）
+        if let deepLink = LinkFlowDeepLink.parse(url) {
+            handleDeepLink(deepLink, appleEvent: appleEvent)
+            return
+        }
+
         let sourceApp = sourceResolver.resolve(from: appleEvent)
         let modifierFlags = NSEvent.modifierFlags
         routeURL(url, sourceApp: sourceApp, modifierFlags: modifierFlags)
+    }
+
+    private func handleDeepLink(_ deepLink: LinkFlowDeepLink, appleEvent: NSAppleEventDescriptor?) {
+        switch deepLink {
+        case .openWindow(let tabName):
+            let tab = tabName.flatMap { SidebarTab(rawValue: $0) }
+            onRequestShowWindow?(tab)
+
+        case .openURL(let targetURL, let explicitBrowser, let forceHUD, let overrideSourceName):
+            let sourceApp: SourceAppInfo
+            if let overrideSourceName, !overrideSourceName.isEmpty {
+                sourceApp = SourceAppInfo(
+                    bundleId: nil,
+                    name: overrideSourceName,
+                    appPath: nil,
+                    pid: nil,
+                    processNames: [overrideSourceName],
+                    resolutionMethod: "linkflow-scheme"
+                )
+            } else {
+                sourceApp = sourceResolver.resolve(from: appleEvent)
+            }
+
+            if let explicitBrowser, !explicitBrowser.isEmpty {
+                let cleanResult = URLCleaner.clean(targetURL, config: config.trackingClean)
+                let matchedBrowser = installedBrowsers.first { b in
+                    b.bundleId.caseInsensitiveCompare(explicitBrowser) == .orderedSame
+                        || b.name.localizedCaseInsensitiveContains(explicitBrowser)
+                }
+                let chosenTarget = matchedBrowser.map {
+                    BrowserTarget(bundleId: $0.bundleId, displayName: $0.name, appPath: $0.appPath)
+                } ?? config.defaultBrowser
+                let eval = RouteEvaluationResult(
+                    originalURL: targetURL,
+                    cleanedURL: cleanResult.url,
+                    strippedParamCount: cleanResult.strippedCount,
+                    sourceApp: sourceApp,
+                    matchedRule: nil,
+                    action: .openInBrowser,
+                    targetBrowser: chosenTarget
+                )
+                launchAndRecord(evaluation: eval, overrideTarget: chosenTarget, viaHUD: false)
+                return
+            }
+
+            if forceHUD {
+                let eval = RuleEngine.evaluate(url: targetURL, sourceApp: sourceApp, config: config)
+                onRequestShowHUD?(eval)
+                return
+            }
+
+            routeURL(targetURL, sourceApp: sourceApp, modifierFlags: NSEvent.modifierFlags)
+        }
     }
 
     func routeURL(_ url: URL, sourceApp: SourceAppInfo, modifierFlags: NSEvent.ModifierFlags) {

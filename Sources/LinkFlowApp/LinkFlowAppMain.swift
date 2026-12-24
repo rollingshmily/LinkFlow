@@ -44,6 +44,11 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 self.showMainWindow()
             }
         }
+
+        // 启动后延迟 3 秒静默检查一次 GitHub 新版本（每 12 小时至多自动查一次）
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            self?.appState.updateManager.checkAutomaticallyIfNeeded()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -73,7 +78,7 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func isWebURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http" || scheme == "https"
+        return scheme == "http" || scheme == "https" || scheme == "linkflow"
     }
 
     // MARK: - Status Bar
@@ -93,7 +98,15 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             )
         }
 
+        appState.onRequestShowWindow = { [weak self] tab in
+            self?.showMainWindow(tab: tab)
+        }
+
         appState.onMenuStateChanged = { [weak self] in
+            self?.rebuildStatusMenu()
+        }
+
+        appState.updateManager.onUpdateStateChanged = { [weak self] in
             self?.rebuildStatusMenu()
         }
     }
@@ -185,6 +198,16 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
         menu.addItem(.separator())
 
+        let updateTitle: String
+        if let rel = appState.updateManager.availableRelease {
+            updateTitle = "✨ 发现新版本 v\(rel.version) — 立即更新…"
+        } else {
+            updateTitle = "检查更新…（当前 v\(UpdateService.currentAppVersion)）"
+        }
+        let checkUpdateItem = NSMenuItem(title: updateTitle, action: #selector(menuCheckForUpdates), keyEquivalent: "u")
+        checkUpdateItem.target = self
+        menu.addItem(checkUpdateItem)
+
         let quitItem = NSMenuItem(title: "退出 LinkFlow", action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -274,6 +297,13 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         appState.setDefaultBrowser(
             BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
         )
+    }
+
+    @objc private func menuCheckForUpdates() {
+        showMainWindow(tab: .settings)
+        Task {
+            await appState.updateManager.checkForUpdates(userInitiated: true)
+        }
     }
 
     @objc private func menuQuit() {

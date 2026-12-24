@@ -4,6 +4,12 @@ import SwiftUI
 
 struct MainWindowView: View {
     @ObservedObject var appState: AppState
+    @ObservedObject private var updateManager: UpdateManager
+
+    init(appState: AppState) {
+        self.appState = appState
+        self._updateManager = ObservedObject(wrappedValue: appState.updateManager)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -42,6 +48,10 @@ struct MainWindowView: View {
 
                             if !appState.defaultBrowserStatus.isLinkFlowDefault {
                                 defaultBrowserReminderBanner
+                            }
+
+                            if updateManager.shouldShowBanner, let release = updateManager.availableRelease {
+                                updateAvailableBanner(release: release)
                             }
 
                             Group {
@@ -129,6 +139,14 @@ struct MainWindowView: View {
                     badgeCount(appState.config.rules.filter(\.isEnabled).count, isSelected: isSelected)
                 } else if tab == .history && !appState.history.isEmpty {
                     badgeCount(appState.history.count, isSelected: isSelected)
+                } else if tab == .settings && updateManager.availableRelease != nil {
+                    Text("新")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.green.opacity(0.88))
+                        .clipShape(Capsule())
                 }
             }
             .padding(.horizontal, isCompact ? 8 : 10)
@@ -175,6 +193,42 @@ struct MainWindowView: View {
             .padding(.horizontal, isCompact ? 10 : 14)
             .padding(.bottom, 12)
         }
+    }
+
+    private func updateAvailableBanner(release: GitHubReleaseInfo) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundColor(.green)
+            Text("发现新版本 LinkFlow v\(release.version)（当前 v\(UpdateService.currentAppVersion)）")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+            Spacer()
+            Button("查看并更新") {
+                appState.selectedTab = .settings
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button {
+                updateManager.dismissCurrentBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("暂时隐藏提示")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.green.opacity(0.14))
+        .overlay(
+            Rectangle()
+                .frame(height: 1)
+                .foregroundColor(Color.green.opacity(0.28)),
+            alignment: .bottom
+        )
     }
 
     private var defaultBrowserReminderBanner: some View {

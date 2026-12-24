@@ -92,6 +92,40 @@ enum LinkFlowSelfTestMain {
             let cleanedXHS = URLCleaner.clean(dirtyXHS, config: cleanConfig)
             expect(cleanedXHS.strippedCount == 1, "Xiaohongshu should strip only utm_source")
             expect(cleanedXHS.url.absoluteString.contains("xsec_token=abc"), "Xiaohongshu xsec_token must be preserved")
+
+            // OAuth / 授权登录链接自动免净化保护
+            let oauthURL = URL(string: "https://mcp.cloudflare.com/authorize?client_id=abc&redirect_uri=https%3A%2F%2Fantigravity.google.com%2Foauth%2Fcallback&state=xyz&utm_source=login&si=keepme")!
+            let cleanedOAuth = URLCleaner.clean(oauthURL, config: cleanConfig)
+            expect(cleanedOAuth.strippedCount == 0, "OAuth URL must not strip any parameter")
+            expect(cleanedOAuth.url == oauthURL, "OAuth URL must remain untouched")
+        }
+
+        run("linkflow:// 自定义协议解析") {
+            let dl1 = LinkFlowDeepLink.parse(URL(string: "linkflow://open?browser=Safari&url=https%3A%2F%2Fgithub.com%2Fapple")!)
+            if case .openURL(let targetURL, let explicitBrowser, let forceHUD, let sourceName) = dl1 {
+                expect(targetURL.absoluteString == "https://github.com/apple", "DeepLink target URL mismatch")
+                expect(explicitBrowser == "Safari", "DeepLink browser mismatch")
+                expect(forceHUD == false && sourceName == nil, "DeepLink flags mismatch")
+            } else {
+                expect(false, "Expected .openURL deep link")
+            }
+
+            let dl2 = LinkFlowDeepLink.parse(URL(string: "linkflow://open?hud=1&source=Codex&url=https%3A%2F%2Fopenai.com")!)
+            if case .openURL(_, _, let forceHUD, let sourceName) = dl2 {
+                expect(forceHUD == true && sourceName == "Codex", "DeepLink HUD & source mismatch")
+            } else {
+                expect(false, "Expected .openURL with HUD")
+            }
+
+            let dl3 = LinkFlowDeepLink.parse(URL(string: "linkflow://settings")!)
+            expect(dl3 == .openWindow(tab: "settings"), "Expected openWindow(settings)")
+        }
+
+        run("语义化版本号比较（自动更新判定）") {
+            expect(UpdateService.isNewerVersion("v1.0.2", than: "1.0.1") == true, "1.0.2 > 1.0.1")
+            expect(UpdateService.isNewerVersion("1.1.0", than: "1.0.9") == true, "1.1.0 > 1.0.9")
+            expect(UpdateService.isNewerVersion("v1.0.1", than: "1.0.1") == false, "1.0.1 == 1.0.1")
+            expect(UpdateService.isNewerVersion("1.0.0", than: "1.0.1") == false, "1.0.0 < 1.0.1")
         }
 
         run("防循环自跳转保护") {

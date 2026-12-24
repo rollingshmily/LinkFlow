@@ -20,8 +20,39 @@ public enum URLCleaner {
         "xiaohongshu.com": ["xsec_token", "xsec_source"] // 小红书部分分享页缺 xsec_token 会 404，保留免踩坑
     ]
 
+    /// OAuth / SSO / 认证授权路径特征（命中的链接完全跳过净化，避免误删任何登录/回调参数）
+    private static let authPathIndicators: [String] = [
+        "/oauth", "/authorize", "/callback", "/sso", "/saml", "/openid",
+        "/auth/", "/login", "/signin", "/sign-in", "/connect/token"
+    ]
+
+    /// 标准 OAuth / 认证核心参数名（出现任一即视为认证链接，原样透传）
+    private static let authQueryIndicators: Set<String> = [
+        "redirect_uri", "code_challenge", "code_challenge_method",
+        "response_type", "oauth_token", "samlrequest", "id_token", "nonce"
+    ]
+
+    public static func isAuthOrOAuthURL(_ url: URL) -> Bool {
+        let pathLower = url.path.lowercased()
+        if authPathIndicators.contains(where: { pathLower.contains($0) }) {
+            return true
+        }
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let items = components.queryItems {
+            let names = Set(items.map { $0.name.lowercased() })
+            if !names.isDisjoint(with: authQueryIndicators) {
+                return true
+            }
+            if names.contains("client_id") && names.contains("state") {
+                return true
+            }
+        }
+        return false
+    }
+
     public static func clean(_ url: URL, config: TrackingCleanConfig) -> URLCleanResult {
         guard config.isEnabled,
+              !isAuthOrOAuthURL(url),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let queryItems = components.queryItems,
               !queryItems.isEmpty
