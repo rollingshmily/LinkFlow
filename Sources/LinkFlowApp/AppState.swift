@@ -1,0 +1,560 @@
+import AppKit
+import LinkFlowCore
+import SwiftUI
+
+enum SidebarTab: String, CaseIterable, Identifiable {
+    case rules = "rules"
+    case history = "history"
+    case browsers = "browsers"
+    case sandbox = "sandbox"
+    case settings = "settings"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .rules: return "分流规则"
+        case .history: return "跳转记录"
+        case .browsers: return "浏览器管理"
+        case .sandbox: return "规则测试"
+        case .settings: return "通用与净化"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .rules: return "arrow.triangle.branch"
+        case .history: return "clock.arrow.circlepath"
+        case .browsers: return "safari"
+        case .sandbox: return "flask"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var selectedTab: SidebarTab = .rules
+    @Published var config: AppConfig
+    @Published var installedBrowsers: [InstalledBrowser] = []
+    @Published var installedApps: [InstalledAppItem] = []
+    @Published var history: [RouteLogEntry] = []
+    @Published var defaultBrowserStatus: DefaultBrowserStatus
+    @Published var launchAtLogin: Bool
+    @Published var statusBanner: String?
+    @Published var quickCreateRuleDraft: RoutingRule?
+    @Published var showQuickRuleSheet: Bool = false
+
+    // 视图局部交互状态（统一托管，避免纯 CommandLineTools 缺少 SwiftUIMacros 插件）
+    @Published var rulesSearchText: String = ""
+    @Published var editingRule: RoutingRule?
+    @Published var isCreatingNewRule: Bool = false
+    @Published var historySearchText: String = ""
+    @Published var newTrackingParam: String = ""
+    @Published var sandboxURLInput: String = "https://platform.openai.com/docs?utm_source=codex&fbclid=demo123"
+    @Published var sandboxSelectedAppKey: String = "__manual__"
+    @Published var sandboxManualSourceName: String = "Codex"
+    @Published var sandboxManualProcessNames: String = "codex"
+    @Published var activeRuleEditorModel: RuleEditorViewModel?
+    @Published var activeSourcePopoverRuleId: UUID?
+    @Published var activeTargetPopoverRuleId: UUID?
+    @Published var showDefaultBrowserPopover: Bool = false
+    @Published var sourcePopoverSearchText: String = ""
+
+    let configStore: ConfigStore
+    let sourceResolver: SourceAppResolver
+
+    var onRequestShowHUD: ((RouteEvaluationResult) -> Void)?
+    var onMenuStateChanged: (() -> Void)?
+
+    private var recentEventKeys: [(key: String, date: Date)] = []
+
+    init(configStore: ConfigStore = ConfigStore()) {
+        self.configStore = configStore
+        self.sourceResolver = SourceAppResolver()
+
+        let browsers = BrowserScanner.scanInstalledBrowsers()
+        let apps = BrowserScanner.scanInstalledApplications()
+        self.installedBrowsers = browsers
+        self.installedApps = apps
+        var loadedConfig = configStore.loadConfig(installedBrowsers: browsers)
+        var migrated = false
+        for idx in loadedConfig.rules.indices {
+            let n = loadedConfig.rules[idx].name
+            if n.contains("→") || n.contains("->") {
+                loadedConfig.rules[idx].name = ""
+                migrated = true
+            }
+            // 自动补全缺失的 bundleId / appPath，确保显示真实 macOS 应用图标（如 Codex -> com.openai.codex）
+            for sIdx in loadedConfig.rules[idx].sourceApps.indices {
+                let matcher = loadedConfig.rules[idx].sourceApps[sIdx]
+                if matcher.appPath == nil || !FileManager.default.fileExists(atPath: matcher.appPath ?? "") {
+                    let targetKey = matcher.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if let matchedApp = apps.first(where: { app in
+                        if let bid = matcher.bundleId, !bid.isEmpty,
+                           app.bundleId?.caseInsensitiveCompare(bid) == .orderedSame {
+                            return true
+                        }
+                        if app.name.lowercased() == targetKey {
+                            return true
+                        }
+                        if let appBid = app.bundleId?.lowercased() {
+                            let segs = appBid.split(separator: ".").map(String.init)
+                            if segs.contains(targetKey) {
+                                return true
+                            }
+                        }
+                        return false
+                    }) {
+                        loadedConfig.rules[idx].sourceApps[sIdx].bundleId = matchedApp.bundleId
+                        loadedConfig.rules[idx].sourceApps[sIdx].appPath = matchedApp.appPath
+                        migrated = true
+                    }
+                }
+            }
+        }
+        self.config = loadedConfig
+        if migrated {
+            try? configStore.saveConfig(loadedConfig)
+        }
+        self.history = configStore.loadHistory()
+        self.defaultBrowserStatus = DefaultBrowserHelper.currentStatus()
+        self.launchAtLogin = DefaultBrowserHelper.isLaunchAtLoginEnabled()
+    }
+
+    // MARK: - Refresh & System State
+
+    func refreshEnvironment() {
+        installedBrowsers = BrowserScanner.scanInstalledBrowsers()
+        installedApps = BrowserScanner.scanInstalledApplications()
+        defaultBrowserStatus = DefaultBrowserHelper.currentStatus()
+        launchAtLogin = DefaultBrowserHelper.isLaunchAtLoginEnabled()
+        onMenuStateChanged?()
+    }
+
+    func refreshDefaultBrowserStatus() {
+        defaultBrowserStatus = DefaultBrowserHelper.currentStatus()
+        onMenuStateChanged?()
+    }
+
+    func setAsDefaultBrowser() {
+        DefaultBrowserHelper.requestSetAsDefaultBrowser { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success:
+                self.showBanner("已向系统申请将 LinkFlow 设为默认浏览器")
+            case .failure(let error):
+                self.showBanner(error.localizedDescription)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                self.refreshDefaultBrowserStatus()
+            }
+        }
+    }
+
+    func toggleLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try DefaultBrowserHelper.setLaunchAtLogin(enabled)
+            launchAtLogin = enabled
+            showBanner(enabled ? "已开启开机自动启动" : "已关闭开机自动启动")
+        } catch {
+            launchAtLogin = DefaultBrowserHelper.isLaunchAtLoginEnabled()
+            showBanner("设置开机自启失败：\(error.localizedDescription)")
+        }
+    }
+
+    func showBanner(_ message: String) {
+        statusBanner = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
+            if self?.statusBanner == message {
+                self?.statusBanner = nil
+            }
+        }
+    }
+
+    // MARK: - Persistence
+
+    func saveConfig() {
+        do {
+            try configStore.saveConfig(config)
+        } catch {
+            showBanner("保存配置失败：\(error.localizedDescription)")
+        }
+        onMenuStateChanged?()
+    }
+
+    // MARK: - Rules CRUD
+
+    func addRule(_ rule: RoutingRule) {
+        config.rules.insert(rule, at: 0)
+        saveConfig()
+    }
+
+    func updateRule(_ rule: RoutingRule) {
+        if let idx = config.rules.firstIndex(where: { $0.id == rule.id }) {
+            config.rules[idx] = rule
+            saveConfig()
+        }
+    }
+
+    func deleteRule(id: UUID) {
+        config.rules.removeAll { $0.id == id }
+        saveConfig()
+    }
+
+    func moveRules(from source: IndexSet, to destination: Int) {
+        config.rules.move(fromOffsets: source, toOffset: destination)
+        saveConfig()
+    }
+
+    func toggleRuleEnabled(id: UUID) {
+        if let idx = config.rules.firstIndex(where: { $0.id == id }) {
+            config.rules[idx].isEnabled.toggle()
+            saveConfig()
+        }
+    }
+
+    /// 原地新建一条空白规则并立刻弹出左侧 App 下拉框；在选定来源前先置为未启用避免误拦全部链接
+    func addInlineRuleAndPromptSource() {
+        refreshEnvironment()
+        let alternativeTarget = pickAlternativeBrowser(from: config.defaultBrowser)
+        let newRule = RoutingRule(
+            name: "",
+            isEnabled: false,
+            sourceApps: [],
+            urlMatchMode: .any,
+            urlPattern: "",
+            action: .openInBrowser,
+            target: alternativeTarget
+        )
+        config.rules.insert(newRule, at: 0)
+        saveConfig()
+        sourcePopoverSearchText = ""
+        activeSourcePopoverRuleId = newRule.id
+    }
+
+    /// 原地更新规则的来源应用（单选切换），若规则之前是未选应用的草稿则自动启用
+    func setInlineRuleSourceApp(ruleId: UUID, matcher: SourceAppMatcher?) {
+        guard let idx = config.rules.firstIndex(where: { $0.id == ruleId }) else { return }
+        let wasEmptyDraft = config.rules[idx].sourceApps.isEmpty
+            && config.rules[idx].urlMatchMode == .any
+            && !config.rules[idx].isEnabled
+
+        if let matcher {
+            config.rules[idx].sourceApps = [matcher]
+            if wasEmptyDraft {
+                config.rules[idx].isEnabled = true
+            }
+        } else {
+            config.rules[idx].sourceApps = []
+        }
+        clearStaleAutoGeneratedNameIfNeeded(at: idx)
+        saveConfig()
+        activeSourcePopoverRuleId = nil
+        sourcePopoverSearchText = ""
+    }
+
+    /// 原地更新规则的目标浏览器与动作（无需进二级设置页，也不存在规则名过时问题）
+    func setInlineRuleTarget(ruleId: UUID, action: RuleAction, target: BrowserTarget? = nil) {
+        guard let idx = config.rules.firstIndex(where: { $0.id == ruleId }) else { return }
+        config.rules[idx].action = action
+        if let target {
+            config.rules[idx].target = target
+        }
+        clearStaleAutoGeneratedNameIfNeeded(at: idx)
+        saveConfig()
+    }
+
+    private func clearStaleAutoGeneratedNameIfNeeded(at index: Int) {
+        let name = config.rules[index].name
+        if name.contains("→") || name.contains("->") {
+            config.rules[index].name = ""
+        }
+    }
+
+    private func pickAlternativeBrowser(from currentDefault: BrowserTarget) -> BrowserTarget {
+        if currentDefault.bundleId == "com.apple.Safari",
+           let chrome = installedBrowsers.first(where: { $0.bundleId == "com.google.Chrome" }) {
+            return BrowserTarget(bundleId: chrome.bundleId, displayName: chrome.name, appPath: chrome.appPath)
+        }
+        if currentDefault.bundleId != "com.apple.Safari",
+           let safari = installedBrowsers.first(where: { $0.bundleId == "com.apple.Safari" }) {
+            return BrowserTarget(bundleId: safari.bundleId, displayName: safari.name, appPath: safari.appPath)
+        }
+        if let other = orderedBrowsers.first(where: { $0.bundleId != currentDefault.bundleId }) {
+            return BrowserTarget(bundleId: other.bundleId, displayName: other.name, appPath: other.appPath)
+        }
+        return currentDefault
+    }
+
+    func setDefaultBrowser(_ target: BrowserTarget) {
+        config.defaultBrowser = target
+        saveConfig()
+    }
+
+    func togglePaused() {
+        config.isPaused.toggle()
+        saveConfig()
+    }
+
+    func startQuickRule(from log: RouteLogEntry) {
+        let matcher = SourceAppMatcher(
+            bundleId: log.sourceApp.bundleId,
+            name: log.sourceApp.name,
+            appPath: log.sourceApp.appPath
+        )
+        // 默认建议与当前打开不同的常用浏览器（例如刚用 Chrome 打开，默认推荐 Safari）
+        let suggestedTarget: BrowserTarget
+        if log.targetBundleId == "com.apple.Safari",
+           let chrome = installedBrowsers.first(where: { $0.bundleId == "com.google.Chrome" }) {
+            suggestedTarget = BrowserTarget(bundleId: chrome.bundleId, displayName: chrome.name, appPath: chrome.appPath)
+        } else if let safari = installedBrowsers.first(where: { $0.bundleId == "com.apple.Safari" }) {
+            suggestedTarget = BrowserTarget(bundleId: safari.bundleId, displayName: safari.name, appPath: safari.appPath)
+        } else {
+            suggestedTarget = config.defaultBrowser
+        }
+
+        quickCreateRuleDraft = RoutingRule(
+            name: "",
+            isEnabled: true,
+            sourceApps: [matcher],
+            urlMatchMode: .any,
+            urlPattern: "",
+            action: .openInBrowser,
+            target: suggestedTarget
+        )
+        selectedTab = .rules
+        addRule(quickCreateRuleDraft!)
+        quickCreateRuleDraft = nil
+        showBanner("已添加规则：\(log.sourceApp.name) → \(suggestedTarget.displayName)（可在右侧下拉随时改浏览器）")
+    }
+
+    // MARK: - Browser Display & Ordering
+
+    var orderedBrowsers: [InstalledBrowser] {
+        let order = config.browserOrderBundleIds
+        guard !order.isEmpty else {
+            return installedBrowsers
+        }
+        return installedBrowsers.sorted { lhs, rhs in
+            let lIdx = order.firstIndex(of: lhs.bundleId) ?? Int.max
+            let rIdx = order.firstIndex(of: rhs.bundleId) ?? Int.max
+            if lIdx != rIdx { return lIdx < rIdx }
+            let origL = installedBrowsers.firstIndex(where: { $0.bundleId == lhs.bundleId }) ?? Int.max
+            let origR = installedBrowsers.firstIndex(where: { $0.bundleId == rhs.bundleId }) ?? Int.max
+            return origL < origR
+        }
+    }
+
+    var visibleHUDBrowsers: [InstalledBrowser] {
+        let hidden = Set(config.hiddenBrowserBundleIds.map { $0.lowercased() })
+        let filtered = orderedBrowsers.filter { !hidden.contains($0.bundleId.lowercased()) }
+        return filtered.isEmpty ? orderedBrowsers : filtered
+    }
+
+    func isBrowserHidden(_ bundleId: String) -> Bool {
+        config.hiddenBrowserBundleIds.contains { $0.caseInsensitiveCompare(bundleId) == .orderedSame }
+    }
+
+    func setBrowserHidden(_ bundleId: String, hidden: Bool) {
+        config.hiddenBrowserBundleIds.removeAll { $0.caseInsensitiveCompare(bundleId) == .orderedSame }
+        if hidden {
+            config.hiddenBrowserBundleIds.append(bundleId)
+        }
+        saveConfig()
+    }
+
+    func moveBrowserOrder(from source: IndexSet, to destination: Int) {
+        var ids = orderedBrowsers.map(\.bundleId)
+        ids.move(fromOffsets: source, toOffset: destination)
+        config.browserOrderBundleIds = ids
+        saveConfig()
+    }
+
+    // MARK: - Core URL Routing Pipeline
+
+    func handleIncomingURL(_ url: URL, appleEvent: NSAppleEventDescriptor?) {
+        // 防止 AppleEvent 与 application(_:open:) 在同一次唤起中重复触发
+        let now = Date()
+        recentEventKeys.removeAll { now.timeIntervalSince($0.date) > 0.6 }
+        let dedupKey = url.absoluteString
+        if recentEventKeys.contains(where: { $0.key == dedupKey }) {
+            return
+        }
+        recentEventKeys.append((dedupKey, now))
+
+        let sourceApp = sourceResolver.resolve(from: appleEvent)
+        let modifierFlags = NSEvent.modifierFlags
+        routeURL(url, sourceApp: sourceApp, modifierFlags: modifierFlags)
+    }
+
+    func routeURL(_ url: URL, sourceApp: SourceAppInfo, modifierFlags: NSEvent.ModifierFlags) {
+        let evaluation = RuleEngine.evaluate(url: url, sourceApp: sourceApp, config: config)
+        let forceHUD = isHUDModifierPressed(modifierFlags)
+
+        if forceHUD || evaluation.action == .askWithHUD {
+            onRequestShowHUD?(evaluation)
+            return
+        }
+
+        if evaluation.action == .copyURL {
+            copyToClipboard(evaluation.cleanedURL.absoluteString)
+            recordLog(
+                evaluation: evaluation,
+                targetLabel: "已复制链接",
+                targetBundleId: nil,
+                viaHUD: false
+            )
+            return
+        }
+
+        launchAndRecord(evaluation: evaluation, overrideTarget: nil, viaHUD: false)
+    }
+
+    func launchFromHUD(evaluation: RouteEvaluationResult, target: BrowserTarget) {
+        launchAndRecord(evaluation: evaluation, overrideTarget: target, viaHUD: true)
+    }
+
+    func copyFromHUD(evaluation: RouteEvaluationResult) {
+        copyToClipboard(evaluation.cleanedURL.absoluteString)
+        recordLog(
+            evaluation: evaluation,
+            targetLabel: "已复制链接",
+            targetBundleId: nil,
+            viaHUD: true
+        )
+    }
+
+    private func launchAndRecord(
+        evaluation: RouteEvaluationResult,
+        overrideTarget: BrowserTarget?,
+        viaHUD: Bool
+    ) {
+        let chosenTarget = overrideTarget ?? evaluation.targetBrowser
+        do {
+            try BrowserLauncher.open(url: evaluation.cleanedURL, in: chosenTarget)
+            recordLog(
+                evaluation: evaluation,
+                targetLabel: chosenTarget.summaryLabel,
+                targetBundleId: chosenTarget.bundleId,
+                viaHUD: viaHUD
+            )
+        } catch {
+            // 若指定目标不存在，优雅降级到默认兜底浏览器或 Safari
+            let fallback = chosenTarget.bundleId == config.defaultBrowser.bundleId
+                ? BrowserTarget.safariFallback
+                : config.defaultBrowser
+            try? BrowserLauncher.open(url: evaluation.cleanedURL, in: fallback)
+            recordLog(
+                evaluation: evaluation,
+                targetLabel: "\(fallback.summaryLabel) (降级)",
+                targetBundleId: fallback.bundleId,
+                viaHUD: viaHUD
+            )
+        }
+    }
+
+    private func recordLog(
+        evaluation: RouteEvaluationResult,
+        targetLabel: String,
+        targetBundleId: String?,
+        viaHUD: Bool
+    ) {
+        let entry = RouteLogEntry(
+            originalURL: evaluation.originalURL.absoluteString,
+            finalURL: evaluation.cleanedURL.absoluteString,
+            strippedParamCount: evaluation.strippedParamCount,
+            sourceApp: evaluation.sourceApp,
+            matchedRuleName: evaluation.matchedRule?.displayTitle,
+            targetLabel: targetLabel,
+            targetBundleId: targetBundleId,
+            viaHUD: viaHUD
+        )
+        history.insert(entry, at: 0)
+        if history.count > config.maxHistoryCount {
+            history.removeLast(history.count - config.maxHistoryCount)
+        }
+        configStore.saveHistory(history)
+        onMenuStateChanged?()
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        configStore.saveHistory(history)
+        onMenuStateChanged?()
+    }
+
+    func copyToClipboard(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
+
+    private func isHUDModifierPressed(_ flags: NSEvent.ModifierFlags) -> Bool {
+        switch config.hudModifierKey {
+        case .option: return flags.contains(.option)
+        case .command: return flags.contains(.command)
+        case .control: return flags.contains(.control)
+        case .shift: return flags.contains(.shift)
+        case .fn: return flags.contains(.function)
+        case .disabled: return false
+        }
+    }
+
+    // MARK: - Presets & Import/Export
+
+    func addPresetRuleForNativeApp(appName: String, bundleId: String, domains: String) {
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
+            showBanner("本机未检测到 \(appName)")
+            return
+        }
+        let target = BrowserTarget(
+            bundleId: bundleId,
+            displayName: appName,
+            appPath: appURL.path
+        )
+        let rule = RoutingRule(
+            name: "\(appName) 链接直开客户端",
+            isEnabled: true,
+            sourceApps: [],
+            urlMatchMode: .domain,
+            urlPattern: domains,
+            action: .openInBrowser,
+            target: target
+        )
+        addRule(rule)
+        showBanner("已添加预设规则：\(rule.name)")
+    }
+
+    func exportConfigInteractive() {
+        let panel = NSSavePanel()
+        panel.title = "导出 LinkFlow 配置"
+        panel.nameFieldStringValue = "linkflow-config.json"
+        panel.allowedContentTypes = [.json]
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try configStore.exportConfig(config, to: url)
+                showBanner("配置已导出至 \(url.lastPathComponent)")
+            } catch {
+                showBanner("导出失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func importConfigInteractive() {
+        let panel = NSOpenPanel()
+        panel.title = "导入 LinkFlow 配置"
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let imported = try configStore.importConfig(from: url)
+                config = imported
+                saveConfig()
+                showBanner("已成功导入 \(imported.rules.count) 条分流规则")
+            } catch {
+                showBanner("导入失败：\(error.localizedDescription)")
+            }
+        }
+    }
+}

@@ -1,0 +1,19 @@
+# SwiftPM & Build outputs
+.build/
+.swiftpm/
+build/
+*.xcodeproj
+*.xcworkspace
+Package.resolved
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+*.xcuserstate
+xcuserdata/
+
+# Distribution archives
+*.zip
+*.dmg

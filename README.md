@@ -1,0 +1,110 @@
+<p align="center">
+  <img src="Assets/icon.png" width="120" height="120" alt="LinkFlow Icon" />
+</p>
+
+<h1 align="center">LinkFlow</h1>
+
+<p align="center">
+  <strong>轻量、开源、纯原生的 macOS 浏览器智能分流器</strong><br/>
+  集 Velja 的图形极简、Finicky 的精准规则、Choosy 的多账号配置与 Browserosaurus 的快捷选择器于一身。
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-13%2B-007AFF?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+" />
+  <img src="https://img.shields.io/badge/Swift-Native%20AppKit%20%2B%20SwiftUI-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
+  <img src="https://img.shields.io/badge/Size-~3.9MB-34C759?style=flat-square" alt="App Size" />
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
+</p>
+
+---
+
+## 为什么做 LinkFlow？
+
+macOS 系统只允许设置一个全局默认浏览器，但日常使用中我们往往希望：
+- 从 **Codex / ChatGPT / Antigravity / 终端** 打开的链接走 **Safari** 或 **Google Chrome**；
+- 从 **微信 / Telegram / Slack** 点开的链接分流到另一个浏览器或指定工作账号 Profile；
+- 平时完全静默自动分流，偶尔按住 `Option (⌥)` 点链接时弹出选择器临时挑选浏览器；
+- 想要 **Velja 一样好看直观的纯原生图形界面**，同时 **完全免费、开源可控、体积小巧（仅 ~3.9 MB，零 Electron）**。
+
+## 核心特性
+
+* **直觉式双下拉规则管理**
+  * 每条规则只需「左边选来源应用 → 右边选目标浏览器」，即选即生效，无需填写繁琐的规则名称；支持拖拽排序调整优先级。
+  * 进阶用户可点开右侧高级条件，按**多选应用、域名、关键词、通配符或正则表达式**组合匹配。
+* **三重来源应用溯源引擎**
+  * 优先解析 macOS Apple Event `senderPID`，通过 `libproc` **向上穿透进程树**（自动还原 Electron Helper 外层主 App，同时保留命令行进程链，精准识别终端里的 CLI 工具），配合前台应用与最近活跃应用兜底。
+* **实时跳转记录 + 一键建规则**
+  * 完整记录每次外部链接的来源应用、Bundle ID、进程溯源链与分流结果，支持点击「建规则」秒速生成规则。
+  * 三档自适应响应式布局，拉成小窗挂在屏幕角落同样优雅清晰。
+* **多账号 Profile、无痕模式与原生 App 直开**
+  * 自动扫描本机已安装的浏览器，并解析 **Chrome / Edge / Brave / Vivaldi / Arc / Firefox / Zen** 的多 Profile 与无痕窗口。
+  * 内置常用预设，一键把 Notion、Telegram、Teams、Figma、Zoom 等链接直接拉起原生桌面端。
+* **毛玻璃 HUD 快捷选择器**
+  * 默认按住 `Option (⌥)` 点击任意链接即可在鼠标旁唤出毛玻璃选择器，支持数字键 `1–9` 秒开、切换无痕模式、选择 Chrome Profile 或按 `C` 复制净化后的链接。
+* **链接追踪参数自动净化**
+  * 自动剥离 `utm_*`、`fbclid`、`gclid` 以及国内常见的 `spm_id_from`、`vd_source`、`igshid` 等追踪尾巴，并内置域名保护（保留 YouTube `v`/`t`、B 站 `p`/`t`、小红书 `xsec_token` 等功能参数，防误删失效）。
+* **全窗口无缝通透毛玻璃 & 规则测试沙盒**
+  * 菜单栏常驻、关闭主窗口不占 Dock；主窗口锁定 `active` 通透毛玻璃，切换到其他应用也不退色。
+  * 内置规则测试沙盒，无需改系统设置即可模拟验证规则与追踪参数净化效果；支持 JSON 配置导入/导出与开机自启。
+
+---
+
+## 快速安装
+
+### 方式一：直接下载预编译版本（推荐）
+
+1. 前往 [Releases 页面](https://github.com/rollingshmily/LinkFlow/releases) 下载最新的 `LinkFlow-x.y.z-macOS-arm64.zip`；
+2. 解压后将 `LinkFlow.app` 拖入 `/Applications`（应用程序）文件夹；
+3. 由于本开源项目采用本地 Ad-hoc 签名，首次打开若系统提示“无法验证开发者”，在终端执行一行命令解除隔离标记后即可正常打开：
+   ```bash
+   xattr -cr /Applications/LinkFlow.app
+   ```
+4. 打开 LinkFlow，点击顶部提示条 **「一键设为默认」** 并在系统弹窗中确认使用 LinkFlow。
+
+### 方式二：从源码一键编译安装
+
+仅需 macOS 自带的 Swift CommandLineTools（**无需安装完整 Xcode**）：
+
+```bash
+git clone https://github.com/rollingshmily/LinkFlow.git
+cd LinkFlow
+./scripts/build_app.sh --install
+```
+
+脚本会自动执行：
+1. 运行 `LinkFlowSelfTest` 全部核心引擎自测；
+2. Release 模式编译原生二进制；
+3. 用 CoreGraphics 自动渲染全尺寸 `AppIcon.icns`；
+4. 组装并签名 `LinkFlow.app`，安装到 `/Applications/LinkFlow.app` 并刷新 LaunchServices 注册表。
+
+---
+
+## 项目结构
+
+```text
+LinkFlow/
+├── Package.swift
+├── Resources/
+│   └── Info.plist                 # 注册 http/https/html 处理协议与后台菜单栏属性
+├── scripts/
+│   ├── generate_icon.swift        # 纯 CoreGraphics 生成全分辨率 .icns 图标
+│   └── build_app.sh               # 自测、编译、打包、签名与安装一键脚本
+└── Sources/
+    ├── LinkFlowCore/              # 核心分流与系统交互层（零 UI 依赖）
+    │   ├── Models.swift           # 规则、浏览器、日志与配置模型
+    │   ├── RuleEngine.swift       # 优先级规则匹配引擎
+    │   ├── URLCleaner.swift       # 追踪参数净化与功能参数保护
+    │   ├── SourceAppResolver.swift# AppleEvent PID + 进程树穿透溯源引擎
+    │   ├── BrowserScanner.swift   # 本机浏览器与多 Profile 自动扫描
+    │   ├── BrowserLauncher.swift  # 原生/多 Profile/无痕浏览器拉起器
+    │   ├── DefaultBrowserHelper.swift # 系统默认浏览器接管与开机自启
+    │   └── ConfigStore.swift      # 本地 JSON 配置与历史记录存储
+    ├── LinkFlowApp/               # 纯原生 SwiftUI + AppKit 界面与 HUD 选择器
+    └── LinkFlowSelfTest/          # 无 Xcode 依赖的核心引擎自测套件
+```
+
+配置文件本地路径：`~/Library/Application Support/LinkFlow/config.json`
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，欢迎 Star、Issue 与 PR！
