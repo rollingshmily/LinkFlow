@@ -152,20 +152,63 @@ struct RulesView: View {
                 Spacer()
 
                 Menu {
-                    Button("Notion 链接直开 Notion 客户端") {
-                        appState.addPresetRuleForNativeApp(appName: "Notion", bundleId: "notion.id", domains: "notion.so, notion.site")
+                    Menu("开发与 AI 工具") {
+                        Button("本地调试（localhost / 127.0.0.1）→ Chrome") {
+                            appState.addDomainBrowserPreset(domains: "localhost, 127.0.0.1", preferBundleId: "com.google.Chrome")
+                        }
+                        Button("代码托管（GitHub / GitLab）→ Chrome") {
+                            appState.addDomainBrowserPreset(domains: "github.com, gitlab.com", preferBundleId: "com.google.Chrome")
+                        }
+                        Button("云服务控制台（Cloudflare / Vercel / AWS）→ Chrome") {
+                            appState.addDomainBrowserPreset(domains: "cloudflare.com, vercel.com, console.aws.amazon.com", preferBundleId: "com.google.Chrome")
+                        }
+                        Button("AI 平台（OpenAI / Claude / Gemini）→ Chrome") {
+                            appState.addDomainBrowserPreset(domains: "openai.com, chatgpt.com, claude.ai, gemini.google.com", preferBundleId: "com.google.Chrome")
+                        }
                     }
-                    Button("Telegram 链接直开 Telegram 客户端") {
-                        appState.addPresetRuleForNativeApp(appName: "Telegram", bundleId: "ru.keepcoder.Telegram", domains: "t.me, telegram.me")
+
+                    Menu("常用网站分流") {
+                        Button("Apple 与 iCloud 生态 → Safari") {
+                            appState.addDomainBrowserPreset(domains: "apple.com, icloud.com", preferBundleId: "com.apple.Safari")
+                        }
+                        Button("Google 与 YouTube 全家桶 → Chrome") {
+                            appState.addDomainBrowserPreset(domains: "google.com, youtube.com, youtu.be, gmail.com", preferBundleId: "com.google.Chrome")
+                        }
+                        Button("短链接防追踪（t.co / bit.ly / b23.tv）→ 无痕窗口") {
+                            appState.addDomainBrowserPreset(domains: "t.co, bit.ly, b23.tv, xhslink.com", preferBundleId: "com.google.Chrome", openInPrivate: true)
+                        }
                     }
-                    Button("Microsoft Teams 会议链接直开客户端") {
-                        appState.addPresetRuleForNativeApp(appName: "Microsoft Teams", bundleId: "com.microsoft.teams2", domains: "teams.microsoft.com, teams.live.com")
+
+                    Divider()
+
+                    // 优先直接展示本机已安装的原生客户端预设
+                    let installedNativePresets = AppState.nativeAppPresets.filter { appState.installedURL(for: $0) != nil }
+                    let uninstalledNativePresets = AppState.nativeAppPresets.filter { appState.installedURL(for: $0) == nil }
+
+                    if !installedNativePresets.isEmpty {
+                        Section("直开本机原生客户端") {
+                            ForEach(installedNativePresets) { preset in
+                                Button(preset.label) {
+                                    appState.addPresetRuleForNativeApp(preset)
+                                }
+                            }
+                        }
                     }
-                    Button("Figma 设计稿直开 Figma 客户端") {
-                        appState.addPresetRuleForNativeApp(appName: "Figma", bundleId: "com.figma.Desktop", domains: "figma.com")
+
+                    if !uninstalledNativePresets.isEmpty {
+                        Menu("更多原生客户端（未安装）") {
+                            ForEach(uninstalledNativePresets) { preset in
+                                Button(preset.label) {
+                                    appState.addPresetRuleForNativeApp(preset)
+                                }
+                            }
+                        }
                     }
-                    Button("Zoom 会议链接直开 Zoom 客户端") {
-                        appState.addPresetRuleForNativeApp(appName: "Zoom", bundleId: "us.zoom.xos", domains: "zoom.us")
+
+                    Divider()
+
+                    Button("聊天软件链接（微信 / Telegram / QQ）→ 每次询问") {
+                        appState.addChatAppsAskPreset()
                     }
                 } label: {
                     if isCompact {
@@ -176,7 +219,7 @@ struct RulesView: View {
                 }
                 .menuStyle(.borderedButton)
                 .fixedSize()
-                .help("常用原生 App 预设")
+                .help("常用分流场景与原生客户端一键预设")
 
                 Button {
                     appState.addInlineRuleAndPromptSource()

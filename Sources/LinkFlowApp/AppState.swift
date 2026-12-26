@@ -699,27 +699,122 @@ final class AppState: ObservableObject {
 
     // MARK: - Presets & Import/Export
 
-    func addPresetRuleForNativeApp(appName: String, bundleId: String, domains: String) {
-        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
-            showBanner("本机未检测到 \(appName)")
+    struct NativeAppPreset: Identifiable {
+        let id: String
+        let appName: String
+        let bundleIds: [String]
+        let domains: String
+        let label: String
+    }
+
+    static let nativeAppPresets: [NativeAppPreset] = [
+        NativeAppPreset(id: "telegram", appName: "Telegram", bundleIds: ["ru.keepcoder.Telegram", "org.telegram.desktop"], domains: "t.me, telegram.me", label: "Telegram（t.me）"),
+        NativeAppPreset(id: "notion", appName: "Notion", bundleIds: ["notion.id"], domains: "notion.so, notion.site", label: "Notion（notion.so）"),
+        NativeAppPreset(id: "spotify", appName: "Spotify", bundleIds: ["com.spotify.client"], domains: "open.spotify.com", label: "Spotify（音乐链接）"),
+        NativeAppPreset(id: "teams", appName: "Microsoft Teams", bundleIds: ["com.microsoft.teams2", "com.microsoft.teams"], domains: "teams.microsoft.com, teams.live.com", label: "Microsoft Teams（会议）"),
+        NativeAppPreset(id: "feishu", appName: "飞书", bundleIds: ["com.electron.lark", "com.bytedance.lark"], domains: "feishu.cn, larksuite.com", label: "飞书（文档与会议）"),
+        NativeAppPreset(id: "wemeet", appName: "腾讯会议", bundleIds: ["com.tencent.meeting"], domains: "meeting.tencent.com", label: "腾讯会议"),
+        NativeAppPreset(id: "figma", appName: "Figma", bundleIds: ["com.figma.Desktop"], domains: "figma.com", label: "Figma（设计稿）"),
+        NativeAppPreset(id: "zoom", appName: "Zoom", bundleIds: ["us.zoom.xos"], domains: "zoom.us", label: "Zoom（会议）"),
+        NativeAppPreset(id: "discord", appName: "Discord", bundleIds: ["com.hnc.Discord"], domains: "discord.com, discord.gg", label: "Discord（频道与邀请）"),
+        NativeAppPreset(id: "slack", appName: "Slack", bundleIds: ["com.tinyspeck.slackmacgap"], domains: "app.slack.com", label: "Slack"),
+        NativeAppPreset(id: "linear", appName: "Linear", bundleIds: ["com.linear"], domains: "linear.app", label: "Linear")
+    ]
+
+    func installedURL(for preset: NativeAppPreset) -> (bundleId: String, url: URL)? {
+        for bid in preset.bundleIds {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+                return (bid, url)
+            }
+        }
+        return nil
+    }
+
+    func addPresetRuleForNativeApp(_ preset: NativeAppPreset) {
+        guard let found = installedURL(for: preset) else {
+            showBanner("本机未检测到 \(preset.appName)")
             return
         }
         let target = BrowserTarget(
-            bundleId: bundleId,
-            displayName: appName,
-            appPath: appURL.path
+            bundleId: found.bundleId,
+            displayName: preset.appName,
+            appPath: found.url.path
         )
         let rule = RoutingRule(
             name: "",
             isEnabled: true,
             sourceApps: [],
             urlMatchMode: .domain,
+            urlPattern: preset.domains,
+            action: .openInBrowser,
+            target: target
+        )
+        addRule(rule)
+        showBanner("已添加规则：\(preset.domains) → \(preset.appName)")
+    }
+
+    func addDomainBrowserPreset(
+        domains: String,
+        urlMode: URLMatchMode = .domain,
+        preferBundleId: String,
+        openInPrivate: Bool = false
+    ) {
+        let browser = installedBrowsers.first(where: { $0.bundleId == preferBundleId })
+            ?? (openInPrivate ? installedBrowsers.first(where: \.supportsPrivateMode) : nil)
+            ?? installedBrowsers.first
+        let target: BrowserTarget
+        if let browser {
+            target = BrowserTarget(
+                bundleId: browser.bundleId,
+                displayName: browser.name,
+                appPath: browser.appPath,
+                openInPrivateMode: openInPrivate && browser.supportsPrivateMode
+            )
+        } else {
+            target = config.defaultBrowser
+        }
+        let rule = RoutingRule(
+            name: "",
+            isEnabled: true,
+            sourceApps: [],
+            urlMatchMode: urlMode,
             urlPattern: domains,
             action: .openInBrowser,
             target: target
         )
         addRule(rule)
-        showBanner("已添加规则：\(domains) → \(appName)")
+        showBanner("已添加规则：\(domains) → \(target.summaryLabel)")
+    }
+
+    func addChatAppsAskPreset() {
+        let chatCandidates: [(bundleId: String, fallbackName: String)] = [
+            ("com.tencent.xinWeChat", "微信"),
+            ("ru.keepcoder.Telegram", "Telegram"),
+            ("com.tencent.qq", "QQ"),
+            ("com.electron.lark", "飞书")
+        ]
+        var matchers: [SourceAppMatcher] = []
+        for item in chatCandidates {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleId) {
+                let name = BrowserScanner.resolveDisplayName(for: url, bundle: Bundle(url: url))
+                matchers.append(SourceAppMatcher(bundleId: item.bundleId, name: name, appPath: url.path))
+            }
+        }
+        guard !matchers.isEmpty else {
+            showBanner("未检测到微信 / Telegram / QQ 等聊天客户端")
+            return
+        }
+        let rule = RoutingRule(
+            name: "",
+            isEnabled: true,
+            sourceApps: matchers,
+            urlMatchMode: .any,
+            urlPattern: "",
+            action: .askWithHUD,
+            target: config.defaultBrowser
+        )
+        addRule(rule)
+        showBanner("已添加规则：\(matchers.map(\.name).joined(separator: "、")) → 每次询问")
     }
 
     func exportConfigInteractive() {

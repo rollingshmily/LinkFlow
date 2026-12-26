@@ -320,7 +320,7 @@ private struct HistoryLogCard: View {
                     Circle()
                         .fill(Color.purple.opacity(0.9))
                         .frame(width: 6, height: 6)
-                    Text(isCompact ? "手动" : "手动选择器")
+                    Text(isCompact ? "手动" : "手动选择")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.primary.opacity(0.85))
                         .lineLimit(1)

@@ -11,9 +11,12 @@ struct BrowsersView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("浏览器管理")
                         .font(.system(size: 22, weight: .bold))
-                    Text("自动扫描系统浏览器及 Chrome / Edge / Brave / Firefox 的多 Profile，拖拽可调整 HUD 快捷选择器顺序")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自动扫描系统浏览器及 Chrome / Edge / Brave / Firefox 的多 Profile")
+                        Text("拖拽可调整 HUD 快捷选择器顺序")
+                    }
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
                 }
                 Spacer()
                 Button {
