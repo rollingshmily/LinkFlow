@@ -41,6 +41,7 @@ final class AppState: ObservableObject {
     @Published var history: [RouteLogEntry] = []
     @Published var defaultBrowserStatus: DefaultBrowserStatus
     @Published var launchAtLogin: Bool
+    @Published var isAccessibilityTrusted: Bool = AccessibilityPermissionHelper.isTrusted
     @Published var pauseResumeDate: Date?
     @Published var statusBanner: String?
     @Published var quickCreateRuleDraft: RoutingRule?
@@ -136,12 +137,39 @@ final class AppState: ObservableObject {
         installedApps = BrowserScanner.scanInstalledApplications()
         defaultBrowserStatus = DefaultBrowserHelper.currentStatus()
         launchAtLogin = DefaultBrowserHelper.isLaunchAtLoginEnabled()
+        isAccessibilityTrusted = AccessibilityPermissionHelper.isTrusted
         onMenuStateChanged?()
     }
 
     func refreshDefaultBrowserStatus() {
         defaultBrowserStatus = DefaultBrowserHelper.currentStatus()
+        isAccessibilityTrusted = AccessibilityPermissionHelper.isTrusted
         onMenuStateChanged?()
+    }
+
+    func refreshAccessibilityStatus() {
+        isAccessibilityTrusted = AccessibilityPermissionHelper.isTrusted
+        onMenuStateChanged?()
+    }
+
+    func addMagnetExcludedApp(bundleId: String) {
+        let trimmed = bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !config.longPressMagnet.excludedBundleIds.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            config.longPressMagnet.excludedBundleIds.append(trimmed)
+            saveConfig()
+        }
+    }
+
+    func removeMagnetExcludedApp(bundleId: String) {
+        config.longPressMagnet.excludedBundleIds.removeAll { $0.caseInsensitiveCompare(bundleId) == .orderedSame }
+        saveConfig()
+    }
+
+    func resetMagnetExcludedApps() {
+        config.longPressMagnet.excludedBundleIds = LongPressMagnetConfig.defaultExcludedBundleIds
+        saveConfig()
+        showBanner("已恢复默认排除应用名单")
     }
 
     func setAsDefaultBrowser() {

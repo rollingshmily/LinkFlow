@@ -143,12 +143,75 @@ enum LinkFlowSelfTestMain {
             let askEval = RuleEngine.evaluate(url: URL(string: "https://apple.com")!, sourceApp: .unknown, config: askConfig)
             expect(askEval.action == .askWithHUD, "alwaysAskWithHUD should force .askWithHUD")
 
-            // 旧版 config.json 缺少 alwaysAskWithHUD 字段时应无损解码
+            // 旧版 config.json 缺少 alwaysAskWithHUD 与 longPressMagnet 字段时应无损解码
             let legacyJSON = """
             {"schemaVersion":1,"defaultBrowser":{"bundleId":"com.apple.Safari","displayName":"Safari","openInPrivateMode":false},"rules":[],"isPaused":false,"hudModifierKey":"option","showHUDWhenNoRuleMatches":false,"hiddenBrowserBundleIds":[],"browserOrderBundleIds":[],"trackingClean":{"isEnabled":true,"stripQueryParams":["utm_source"]},"showMenuBarNotifications":false,"maxHistoryCount":200}
             """.data(using: .utf8)!
             let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
             expect(decodedLegacy.alwaysAskWithHUD == false, "Legacy JSON should decode with alwaysAskWithHUD = false")
+            expect(decodedLegacy.longPressMagnet.isEnabled == true && decodedLegacy.longPressMagnet.holdDuration == 0.45, "Legacy JSON should decode default longPressMagnet")
+        }
+
+        run("多链接提取、裸域名自动补全与文件名防误判（v1.3.0）") {
+            let notesLine = "评论｜开源：https://github.com/JiyeHoo/mi-band-desk https://xhslink.com/o/4BhwkZsdhA8\n复制后打开【小红书】"
+            let extracted = ClipboardURLParser.extractAllWebURLs(from: notesLine)
+            expect(extracted.count == 2, "Should extract 2 URLs from Notes share line, got \(extracted.count)")
+            expect(extracted.first?.absoluteString == "https://github.com/JiyeHoo/mi-band-desk", "First URL mismatch")
+            expect(extracted.last?.absoluteString == "https://xhslink.com/o/4BhwkZsdhA8", "Second URL mismatch")
+
+            // 中文标点与括号裁切 + 维基百科成对括号保留
+            let wrapped = "推荐（https://en.wikipedia.org/wiki/Swift_(programming_language)），还有 https://example.com/demo。"
+            let wrappedURLs = ClipboardURLParser.extractAllWebURLs(from: wrapped)
+            expect(wrappedURLs.count == 2, "Should extract 2 URLs with punctuation trimmed, got \(wrappedURLs.count)")
+            expect(wrappedURLs.first?.absoluteString == "https://en.wikipedia.org/wiki/Swift_(programming_language)", "Balanced parens should be preserved, got \(wrappedURLs.first?.absoluteString ?? "nil")")
+            expect(wrappedURLs.last?.absoluteString == "https://example.com/demo", "Trailing Chinese period should be trimmed, got \(wrappedURLs.last?.absoluteString ?? "nil")")
+
+            // 裸域名与内网地址自动补全
+            let bareText = "仓库 github.com/JiyeHoo/mi-band-desk 文档 notion.so/abc 频道 t.me/linkflow 本地 localhost:3000/api 路由 192.168.0.1:8582"
+            let bareURLs = ClipboardURLParser.extractAllWebURLs(from: bareText)
+            expect(bareURLs.count == 5, "Should extract 5 bare URLs, got \(bareURLs.count): \(bareURLs.map(\.absoluteString))")
+            expect(bareURLs.first?.absoluteString == "https://github.com/JiyeHoo/mi-band-desk", "Bare github URL mismatch")
+            expect(bareURLs.dropFirst(3).first?.absoluteString == "http://localhost:3000/api", "localhost should use http://")
+            expect(bareURLs.last?.absoluteString == "http://192.168.0.1:8582", "IPv4:port should use http://")
+
+            // 严格防止把文件名、版本号、邮箱、代码属性链误判为网址
+            let falsePositives = "查看 main.swift、config.json、LinkFlow.app、v1.3.0、user@gmail.com、appState.config.isEnabled 和 libssl.so"
+            let none = ClipboardURLParser.extractAllWebURLs(from: falsePositives)
+            expect(none.isEmpty, "Must not misidentify filenames/emails/code as URLs, got \(none.map(\.absoluteString))")
+        }
+
+        run("粘连双链智能拆分 vs 合法跳转/代理嵌套保留") {
+            // 1. 两个毫不相干的链接无空格粘连在一起（真实小红书复制场景）
+            let glued = "评论｜开源：https://github.com/JiyeHoo/mi-band-deskhttps://xhslink.com/o/4BhwkZsdhA8"
+            let gluedMatches = ClipboardURLParser.extractURLMatches(in: glued)
+            expect(gluedMatches.count == 2, "Glued URLs should split into 2, got \(gluedMatches.count)")
+            expect(gluedMatches.first?.url.absoluteString == "https://github.com/JiyeHoo/mi-band-desk", "First glued URL mismatch: \(gluedMatches.first?.url.absoluteString ?? "nil")")
+            expect(gluedMatches.last?.url.absoluteString == "https://xhslink.com/o/4BhwkZsdhA8", "Second glued URL mismatch: \(gluedMatches.last?.url.absoluteString ?? "nil")")
+
+            // 2. 普通内容站末尾带斜杠后粘连另一条链接
+            let gluedWithSlash = "https://github.com/JiyeHoo/mi-band-desk/https://xhslink.com/o/4BhwkZsdhA8"
+            let slashSplit = ClipboardURLParser.extractAllWebURLs(from: gluedWithSlash)
+            expect(slashSplit.count == 2, "Content site trailing slash + glued URL should split into 2, got \(slashSplit.count)")
+
+            // 3. 合法 Query 参数嵌套跳转（如知乎外链 / OAuth）必须保留完整一条
+            let nestedQuery = "https://link.zhihu.com/?target=https://github.com/apple/swift"
+            let queryRes = ClipboardURLParser.extractAllWebURLs(from: nestedQuery)
+            expect(queryRes.count == 1 && queryRes.first?.absoluteString == nestedQuery, "Query nested redirect must stay intact, got \(queryRes.map(\.absoluteString))")
+
+            // 4. 合法路径型归档/代理嵌套（如 Wayback Machine / Jina / 反代）必须保留完整一条
+            let wayback = "https://web.archive.org/web/20260101/https://github.com/apple/swift"
+            let jina = "https://r.jina.ai/https://example.com/article"
+            let waybackRes = ClipboardURLParser.extractAllWebURLs(from: wayback)
+            let jinaRes = ClipboardURLParser.extractAllWebURLs(from: jina)
+            expect(waybackRes.count == 1 && waybackRes.first?.absoluteString == wayback, "Wayback nested URL must stay intact")
+            expect(jinaRes.count == 1 && jinaRes.first?.absoluteString == jina, "Jina proxy nested URL must stay intact")
+
+            // 5. 混合极限场景：外链嵌套 + 末尾再无空格粘一条独立链接
+            let hybrid = "https://link.zhihu.com/?target=https://github.com/a/bhttps://xhslink.com/o/123"
+            let hybridRes = ClipboardURLParser.extractAllWebURLs(from: hybrid)
+            expect(hybridRes.count == 2, "Hybrid nested + glued should split into 2, got \(hybridRes.count)")
+            expect(hybridRes.first?.absoluteString == "https://link.zhihu.com/?target=https://github.com/a/b", "First hybrid URL mismatch: \(hybridRes.first?.absoluteString ?? "nil")")
+            expect(hybridRes.last?.absoluteString == "https://xhslink.com/o/123", "Second hybrid URL mismatch: \(hybridRes.last?.absoluteString ?? "nil")")
         }
 
         run("防循环自跳转保护") {

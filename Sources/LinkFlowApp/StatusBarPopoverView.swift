@@ -46,9 +46,11 @@ final class StatusBarPopoverController {
         dismiss()
 
         appState.refreshDefaultBrowserStatus()
-        viewModel.clipboardURL = ClipboardURLParser.extractFirstWebURL(
-            from: NSPasteboard.general.string(forType: .string)
+        viewModel.clipboardURLs = ClipboardURLParser.extractAllWebURLs(
+            from: NSPasteboard.general.string(forType: .string),
+            limit: 8
         )
+        viewModel.clipboardIndex = 0
         viewModel.expandedHistoryId = nil
         viewModel.isClipboardExpanded = false
         viewModel.clipboardOpenInPrivate = false
@@ -148,10 +150,21 @@ final class StatusBarPopoverController {
 
 @MainActor
 final class StatusBarPopoverViewModel: ObservableObject {
-    @Published var clipboardURL: URL?
+    @Published var clipboardURLs: [URL] = []
+    @Published var clipboardIndex: Int = 0
     @Published var expandedHistoryId: UUID?
     @Published var isClipboardExpanded: Bool = false
     @Published var clipboardOpenInPrivate: Bool = false
+
+    var activeClipboardURL: URL? {
+        guard !clipboardURLs.isEmpty, clipboardIndex >= 0, clipboardIndex < clipboardURLs.count else { return nil }
+        return clipboardURLs[clipboardIndex]
+    }
+
+    func cycleNextClipboardURL() {
+        guard clipboardURLs.count > 1 else { return }
+        clipboardIndex = (clipboardIndex + 1) % clipboardURLs.count
+    }
 }
 
 // MARK: - 控制中心风格毛玻璃主视图
@@ -239,8 +252,8 @@ struct StatusBarControlCenterView: View {
             // 3. 默认兜底浏览器纯图标 Dock 排（一击即换）
             defaultBrowserDockCard
 
-            // 4. 智能剪贴板感应条（仅当剪贴板含网址时现身）
-            if let clipURL = viewModel.clipboardURL {
+            // 4. 智能剪贴板感应条（仅当剪贴板含网址时现身，支持多链接 1/2 切换与原地向左展开）
+            if let clipURL = viewModel.activeClipboardURL {
                 clipboardQuickCard(url: clipURL)
             }
 
@@ -475,8 +488,8 @@ struct StatusBarControlCenterView: View {
 
         return HStack(spacing: 6) {
             if !viewModel.isClipboardExpanded {
-                // 收起态：剪贴板图标 + 精简网址 + 前 2 个常用浏览器
-                HStack(spacing: 7) {
+                // 收起态：剪贴板图标 + 精简网址 +（多链接时 1/2 切换）+ 前 2 个常用浏览器
+                HStack(spacing: 6) {
                     Image(systemName: "doc.on.clipboard")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(.accentColor)
@@ -487,6 +500,25 @@ struct StatusBarControlCenterView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .help(url.absoluteString)
+
+                    if viewModel.clipboardURLs.count > 1 {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                viewModel.cycleNextClipboardURL()
+                            }
+                        } label: {
+                            Text("\(viewModel.clipboardIndex + 1)/\(viewModel.clipboardURLs.count)")
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundColor(.accentColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.16))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("剪贴板含 \(viewModel.clipboardURLs.count) 条链接，点击切换下一条")
+                    }
                 }
                 .transition(.move(edge: .leading).combined(with: .opacity))
 

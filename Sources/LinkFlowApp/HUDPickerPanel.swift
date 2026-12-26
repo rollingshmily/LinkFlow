@@ -2,9 +2,9 @@ import AppKit
 import LinkFlowCore
 import SwiftUI
 
-/// 极简灵动毛玻璃 HUD 浏览器选择器：
-/// 仅显示关键信息（来源小图标 + 精简网址 + 迷你无痕/复制图标 + 纯浏览器大图标列），
-/// 支持 1-9 秒开 / 左右方向键 / 回车 / I 切无痕 / C 复制 / ESC 或点外部关闭。
+/// 极简灵动毛玻璃浏览器选择器（与长按吸附小窗像素级统一视觉）：
+/// - 玲珑磨砂胶囊 + 精简网址 + 迷你复制/无痕/关闭按钮 + 纯净浏览器图标排（去掉冗余数字角标）；
+/// - 仍完整保留键盘效率：1-9 秒开 / ← → 切换 / 回车打开 / I 切无痕 / C 复制 / ESC 或点外部关闭。
 @MainActor
 final class HUDPickerController {
     private var panel: KeyableHUDPanel?
@@ -18,40 +18,46 @@ final class HUDPickerController {
         onSelect: @escaping (BrowserTarget) -> Void,
         onCopy: @escaping () -> Void
     ) {
-        dismiss()
+        dismissImmediately()
 
         viewModel.evaluation = evaluation
         viewModel.browsers = browsers
-        viewModel.selectedIndex = 0
+        viewModel.keyboardSelectedIndex = nil
+        viewModel.hoveredBrowserId = nil
         viewModel.openInPrivate = false
+        viewModel.isVisibleAnimated = false
 
         let rootView = HUDPickerContentView(
             viewModel: viewModel,
-            onSelectBrowser: { [weak self] browser, profile, isPrivate in
+            onSelectBrowser: { [weak self] browser, profile, forcePrivate in
+                let usePrivate = (forcePrivate || (self?.viewModel.openInPrivate ?? false)) && browser.supportsPrivateMode
                 let target = BrowserTarget(
                     bundleId: browser.bundleId,
                     displayName: browser.name,
                     appPath: browser.appPath,
                     profileDirectory: profile?.directory,
                     profileName: profile?.name,
-                    openInPrivateMode: isPrivate
+                    openInPrivateMode: usePrivate
                 )
-                self?.dismiss()
-                onSelect(target)
+                self?.dismissAnimated {
+                    onSelect(target)
+                }
             },
             onCopy: { [weak self] in
-                self?.dismiss()
-                onCopy()
+                self?.dismissAnimated {
+                    onCopy()
+                }
+            },
+            onClose: { [weak self] in
+                self?.dismissAnimated()
             }
         )
 
         let hosting = NSHostingView(rootView: rootView)
         let visibleCount = max(1, min(9, browsers.count))
-        // 按实际浏览器图标数量紧致计算浮窗宽度（5 个浏览器仅 ~348px 宽，高度 ~108px）
-        let computedWidth = CGFloat(visibleCount) * 58 + CGFloat(max(0, visibleCount - 1)) * 8 + 24
-        let width = max(250, min(580, computedWidth))
-        let fittingHeight = hosting.fittingSize.height
-        let height = max(104, min(130, fittingHeight))
+        // 与长按吸附小窗保持完全一致的玲珑尺寸（5 个浏览器仅 ~220 × 72）
+        let width = max(196, min(372, CGFloat(visibleCount) * 36 + CGFloat(max(0, visibleCount - 1)) * 5 + 20))
+        let height: CGFloat = 72
 
         let hudPanel = KeyableHUDPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
@@ -59,7 +65,7 @@ final class HUDPickerController {
             backing: .buffered,
             defer: false
         )
-        hudPanel.level = .floating
+        hudPanel.level = .statusBar
         hudPanel.isOpaque = false
         hudPanel.backgroundColor = .clear
         hudPanel.hasShadow = true
@@ -67,15 +73,32 @@ final class HUDPickerController {
         hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         hudPanel.contentView = hosting
 
-        positionPanelNearCursorOrCenter(hudPanel)
+        let (finalOrigin, placedAbove) = computeOriginNearCursor(panelSize: NSSize(width: width, height: height))
+        viewModel.placedAboveAnchor = placedAbove
+        let startOffsetY: CGFloat = placedAbove ? -8 : 8
+        hudPanel.setFrameOrigin(NSPoint(x: finalOrigin.x, y: finalOrigin.y + startOffsetY))
+        hudPanel.alphaValue = 0.0
+
         hudPanel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.panel = hudPanel
 
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.20
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            hudPanel.animator().setFrameOrigin(finalOrigin)
+            hudPanel.animator().alphaValue = 1.0
+        }
+        DispatchQueue.main.async { [weak self] in
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.76)) {
+                self?.viewModel.isVisibleAnimated = true
+            }
+        }
+
         // 点击窗口外部自动关闭
         clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in
-                self?.dismiss()
+                self?.dismissAnimated()
             }
         }
 
@@ -84,37 +107,42 @@ final class HUDPickerController {
             guard let self, self.panel != nil else { return event }
             switch event.keyCode {
             case 53: // Esc
-                self.dismiss()
+                self.dismissAnimated()
                 return nil
             case 36, 76: // Return / Enter
-                if self.viewModel.browsers.indices.contains(self.viewModel.selectedIndex) {
-                    let b = self.viewModel.browsers[self.viewModel.selectedIndex]
+                let idx = self.viewModel.keyboardSelectedIndex ?? 0
+                if self.viewModel.browsers.indices.contains(idx) {
+                    let b = self.viewModel.browsers[idx]
                     let target = BrowserTarget(
                         bundleId: b.bundleId,
                         displayName: b.name,
                         appPath: b.appPath,
                         openInPrivateMode: self.viewModel.openInPrivate && b.supportsPrivateMode
                     )
-                    self.dismiss()
-                    onSelect(target)
+                    self.dismissAnimated {
+                        onSelect(target)
+                    }
                 }
                 return nil
             case 123: // Left arrow
                 if !self.viewModel.browsers.isEmpty {
-                    self.viewModel.selectedIndex = (self.viewModel.selectedIndex - 1 + self.viewModel.browsers.count) % self.viewModel.browsers.count
+                    let cur = self.viewModel.keyboardSelectedIndex ?? 0
+                    self.viewModel.keyboardSelectedIndex = (cur - 1 + self.viewModel.browsers.count) % self.viewModel.browsers.count
                 }
                 return nil
             case 124: // Right arrow
                 if !self.viewModel.browsers.isEmpty {
-                    self.viewModel.selectedIndex = (self.viewModel.selectedIndex + 1) % self.viewModel.browsers.count
+                    let cur = self.viewModel.keyboardSelectedIndex ?? -1
+                    self.viewModel.keyboardSelectedIndex = (cur + 1) % self.viewModel.browsers.count
                 }
                 return nil
             default:
                 if let chars = event.charactersIgnoringModifiers?.lowercased() {
                     let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                     if chars == "c" && (mods.contains(.command) || mods.isEmpty) {
-                        self.dismiss()
-                        onCopy()
+                        self.dismissAnimated {
+                            onCopy()
+                        }
                         return nil
                     }
                     if (chars == "i" || chars == "p") && mods.isEmpty {
@@ -129,8 +157,9 @@ final class HUDPickerController {
                             appPath: b.appPath,
                             openInPrivateMode: self.viewModel.openInPrivate && b.supportsPrivateMode
                         )
-                        self.dismiss()
-                        onSelect(target)
+                        self.dismissAnimated {
+                            onSelect(target)
+                        }
                         return nil
                     }
                 }
@@ -139,7 +168,39 @@ final class HUDPickerController {
         }
     }
 
-    func dismiss() {
+    func dismissImmediately() {
+        removeMonitors()
+        panel?.orderOut(nil)
+        panel = nil
+    }
+
+    func dismissAnimated(completion: (() -> Void)? = nil) {
+        removeMonitors()
+        guard let currentPanel = panel else {
+            completion?()
+            return
+        }
+        panel = nil
+
+        withAnimation(.easeIn(duration: 0.14)) {
+            viewModel.isVisibleAnimated = false
+        }
+        let dy: CGFloat = viewModel.placedAboveAnchor ? -6 : 6
+        let targetOrigin = NSPoint(x: currentPanel.frame.origin.x, y: currentPanel.frame.origin.y + dy)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            currentPanel.animator().setFrameOrigin(targetOrigin)
+            currentPanel.animator().alphaValue = 0.0
+        }, completionHandler: {
+            Task { @MainActor in
+                currentPanel.orderOut(nil)
+                completion?()
+            }
+        })
+    }
+
+    private func removeMonitors() {
         if let clickOutsideMonitor {
             NSEvent.removeMonitor(clickOutsideMonitor)
             self.clickOutsideMonitor = nil
@@ -148,29 +209,24 @@ final class HUDPickerController {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
-        panel?.orderOut(nil)
-        panel = nil
     }
 
-    private func positionPanelNearCursorOrCenter(_ panel: NSPanel) {
+    private func computeOriginNearCursor(panelSize: NSSize) -> (NSPoint, Bool) {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
-        guard let visibleFrame = screen?.visibleFrame else {
-            panel.center()
-            return
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        var x = mouse.x - panelSize.width / 2
+        x = max(visible.minX + 10, min(x, visible.maxX - panelSize.width - 10))
+
+        // 默认紧贴光标上方 18pt 弹出，顶部空间不足时自动翻到下方
+        let preferredAboveY = mouse.y + 18
+        if preferredAboveY + panelSize.height + 8 <= visible.maxY {
+            return (NSPoint(x: x, y: preferredAboveY), true)
+        } else {
+            let belowY = max(visible.minY + 10, mouse.y - panelSize.height - 18)
+            return (NSPoint(x: x, y: belowY), false)
         }
-
-        let size = panel.frame.size
-        var originX = mouse.x - size.width / 2
-        var originY = mouse.y - size.height - 14
-        if originY < visibleFrame.minY + 16 {
-            originY = mouse.y + 18
-        }
-
-        originX = max(visibleFrame.minX + 16, min(originX, visibleFrame.maxX - size.width - 16))
-        originY = max(visibleFrame.minY + 16, min(originY, visibleFrame.maxY - size.height - 16))
-
-        panel.setFrameOrigin(NSPoint(x: originX, y: originY))
     }
 }
 
@@ -183,119 +239,168 @@ final class KeyableHUDPanel: NSPanel {
 final class HUDPickerViewModel: ObservableObject {
     @Published var evaluation: RouteEvaluationResult?
     @Published var browsers: [InstalledBrowser] = []
-    @Published var selectedIndex: Int = 0
+    @Published var keyboardSelectedIndex: Int?
+    @Published var hoveredBrowserId: String?
     @Published var openInPrivate: Bool = false
+    @Published var isVisibleAnimated: Bool = false
+    @Published var placedAboveAnchor: Bool = true
 }
 
 struct HUDPickerContentView: View {
     @ObservedObject var viewModel: HUDPickerViewModel
+    @Environment(\.colorScheme) private var colorScheme
+
     let onSelectBrowser: (InstalledBrowser, BrowserProfile?, Bool) -> Void
     let onCopy: () -> Void
+    let onClose: () -> Void
 
     private var hasAnyPrivateBrowser: Bool {
         viewModel.browsers.contains(where: \.supportsPrivateMode)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 5) {
             if let eval = viewModel.evaluation {
-                // 极简单行顶栏：来源小图标 + 去协议头精简网址 + 迷你无痕/复制图标按钮
-                HStack(spacing: 7) {
-                    AppIconView(
-                        bundleId: eval.sourceApp.bundleId,
-                        appPath: eval.sourceApp.appPath,
-                        fallbackSymbol: "link",
-                        fallbackName: eval.sourceApp.name,
-                        size: 16
-                    )
-                    .help("来自 \(eval.sourceApp.name)")
+                // 与长按吸附小窗完全统一的极简顶栏
+                HStack(spacing: 5) {
+                    Image(systemName: "link.circle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.accentColor)
+                        .help("来自 \(eval.sourceApp.name)")
 
                     Text(compactURLDisplay(eval.cleanedURL))
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundColor(.primary.opacity(0.85))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundColor(.primary.opacity(0.88))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .help(eval.cleanedURL.absoluteString)
+                        .help("来自 \(eval.sourceApp.name)\n\(eval.cleanedURL.absoluteString)")
 
-                    if eval.strippedParamCount > 0 {
-                        Text("-\(eval.strippedParamCount)")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.green.opacity(0.82))
-                            .clipShape(Capsule())
-                            .help("已自动净化 \(eval.strippedParamCount) 个追踪参数")
-                    }
+                    Spacer(minLength: 3)
 
-                    Spacer(minLength: 4)
+                    HStack(spacing: 3.5) {
+                        Button(action: onCopy) {
+                            Image(systemName: eval.strippedParamCount > 0 ? "sparkles" : "doc.on.doc")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(eval.strippedParamCount > 0 ? .green : .secondary)
+                                .frame(width: 17, height: 15)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(eval.strippedParamCount > 0 ? Color.green.opacity(0.14) : Color.primary.opacity(0.07))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(eval.strippedParamCount > 0 ? "已净化 \(eval.strippedParamCount) 个追踪参数，点击复制（按 C）" : "复制链接（按 C）")
 
-                    HStack(spacing: 5) {
                         if hasAnyPrivateBrowser {
                             Button {
                                 viewModel.openInPrivate.toggle()
                             } label: {
                                 Image(systemName: "eye.slash.fill")
-                                    .font(.system(size: 11))
+                                    .font(.system(size: 9))
                                     .foregroundColor(viewModel.openInPrivate ? .white : .secondary)
-                                    .frame(width: 24, height: 22)
+                                    .frame(width: 17, height: 15)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(viewModel.openInPrivate ? Color.purple.opacity(0.88) : Color.primary.opacity(0.08))
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(viewModel.openInPrivate ? Color.purple.opacity(0.88) : Color.primary.opacity(0.07))
                                     )
                             }
                             .buttonStyle(.plain)
-                            .help(viewModel.openInPrivate ? "无痕模式已开启（按 I 关闭）" : "切换无痕模式（按 I）")
+                            .help(viewModel.openInPrivate ? "无痕模式已开启（按 I 关闭）" : "切换无痕打开（按 I）")
                         }
 
-                        Button(action: onCopy) {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 11))
-                                .foregroundColor(.primary.opacity(0.78))
-                                .frame(width: 24, height: 22)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(Color.primary.opacity(0.08))
-                                )
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundColor(.secondary)
+                                .frame(width: 15, height: 15)
+                                .background(Color.primary.opacity(0.06))
+                                .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .help("复制链接（按 C）")
+                        .help("关闭（Esc）")
                     }
                     .fixedSize()
                 }
             }
 
-            // 纯图标浏览器行（高清大图标 + 迷你数字角标，去掉冗余文字，自然秒懂）
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(viewModel.browsers.enumerated()), id: \.element.id) { index, browser in
-                        HUDBrowserIconTile(
-                            index: index,
-                            browser: browser,
-                            isSelected: viewModel.selectedIndex == index,
-                            isPrivateActive: viewModel.openInPrivate && browser.supportsPrivateMode,
-                            onSelect: { profile, forcePrivate in
-                                let usePrivate = (forcePrivate || viewModel.openInPrivate) && browser.supportsPrivateMode
-                                onSelectBrowser(browser, profile, usePrivate)
-                            },
-                            onHover: { hovering in
-                                if hovering { viewModel.selectedIndex = index }
+            // 玲珑纯净浏览器图标排（去掉数字角标，保留悬停 1.14× 弹簧缩放与 1-9 / 方向键快捷支持）
+            HStack(spacing: 5) {
+                ForEach(Array(viewModel.browsers.prefix(9).enumerated()), id: \.element.id) { index, browser in
+                    let isActive = viewModel.hoveredBrowserId == browser.bundleId || viewModel.keyboardSelectedIndex == index
+                    let isPrivate = viewModel.openInPrivate && browser.supportsPrivateMode
+
+                    Button {
+                        onSelectBrowser(browser, nil, false)
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(
+                                    isActive
+                                        ? (isPrivate ? Color.purple.opacity(0.24) : Color.accentColor.opacity(0.20))
+                                        : (colorScheme == .light ? Color.white.opacity(0.48) : Color.primary.opacity(0.06))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .stroke(
+                                            isActive
+                                                ? (isPrivate ? Color.purple.opacity(0.92) : Color.accentColor.opacity(0.92))
+                                                : Color.primary.opacity(0.07),
+                                            lineWidth: isActive ? 1.5 : 0.7
+                                        )
+                                )
+
+                            AppIconView(
+                                bundleId: browser.bundleId,
+                                appPath: browser.appPath,
+                                fallbackSymbol: "globe",
+                                size: 24
+                            )
+                            .scaleEffect(isActive ? 1.14 : 1.0)
+                            .shadow(color: .black.opacity(isActive ? 0.24 : 0.10), radius: isActive ? 4 : 1.5, y: 1)
+                        }
+                        .frame(width: 36, height: 36)
+                        .animation(.spring(response: 0.20, dampingFraction: 0.70), value: isActive)
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { inside in
+                        viewModel.hoveredBrowserId = inside ? browser.bundleId : (viewModel.hoveredBrowserId == browser.bundleId ? nil : viewModel.hoveredBrowserId)
+                        if inside {
+                            viewModel.keyboardSelectedIndex = nil
+                        }
+                    }
+                    .help(
+                        browser.profiles.count > 1
+                            ? "\(browser.name)（按 \(index + 1) · 右键选账号）"
+                            : "用 \(browser.name) 打开（按 \(index + 1)）"
+                    )
+                    .contextMenu {
+                        if browser.profiles.count > 1 {
+                            ForEach(browser.profiles) { profile in
+                                Button("用配置「\(profile.name)」打开") {
+                                    onSelectBrowser(browser, profile, false)
+                                }
                             }
-                        )
+                        }
+                        if browser.supportsPrivateMode {
+                            Button("用无痕窗口打开") {
+                                onSelectBrowser(browser, nil, true)
+                            }
+                        }
                     }
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .background(
-            VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow, state: .active)
+            VisualEffectBlur(material: .popover, blendingMode: .behindWindow, state: .active)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .stroke(Color.primary.opacity(0.15), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(colorScheme == .light ? Color.black.opacity(0.12) : Color.white.opacity(0.18), lineWidth: 1)
         )
+        .scaleEffect(viewModel.isVisibleAnimated ? 1.0 : 0.90, anchor: viewModel.placedAboveAnchor ? .bottom : .top)
     }
 
     private func compactURLDisplay(_ url: URL) -> String {
@@ -312,80 +417,6 @@ struct HUDPickerContentView: View {
             str.removeLast()
         }
         return str
-    }
-}
-
-private struct HUDBrowserIconTile: View {
-    let index: Int
-    let browser: InstalledBrowser
-    let isSelected: Bool
-    let isPrivateActive: Bool
-    let onSelect: (BrowserProfile?, Bool) -> Void
-    let onHover: (Bool) -> Void
-
-    var body: some View {
-        Button(action: { onSelect(nil, false) }) {
-            ZStack(alignment: .topTrailing) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            isSelected
-                                ? (isPrivateActive ? Color.purple.opacity(0.20) : Color.accentColor.opacity(0.18))
-                                : Color.primary.opacity(0.05)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(
-                                    isSelected
-                                        ? (isPrivateActive ? Color.purple.opacity(0.9) : Color.accentColor)
-                                        : Color.primary.opacity(0.06),
-                                    lineWidth: isSelected ? 1.5 : 0.8
-                                )
-                        )
-
-                    AppIconView(
-                        bundleId: browser.bundleId,
-                        appPath: browser.appPath,
-                        fallbackSymbol: "globe",
-                        size: 36
-                    )
-                    .shadow(color: .black.opacity(0.16), radius: 3, y: 1.5)
-                }
-                .frame(width: 58, height: 58)
-
-                if index < 9 {
-                    Text("\(index + 1)")
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .foregroundColor(isSelected ? .white : .secondary)
-                        .frame(width: 15, height: 15)
-                        .background(
-                            isSelected
-                                ? (isPrivateActive ? Color.purple : Color.accentColor)
-                                : Color.primary.opacity(0.12)
-                        )
-                        .clipShape(Circle())
-                        .offset(x: -3, y: 3)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover(perform: onHover)
-        .help(browser.profiles.count > 1 ? "\(browser.name)（右键可选账号配置）" : browser.name)
-        .contextMenu {
-            if browser.profiles.count > 1 {
-                ForEach(browser.profiles) { profile in
-                    Button("用配置「\(profile.name)」打开") {
-                        onSelect(profile, false)
-                    }
-                }
-            }
-            if browser.supportsPrivateMode {
-                Button("用无痕窗口打开") {
-                    onSelect(nil, true)
-                }
-            }
-        }
     }
 }
 

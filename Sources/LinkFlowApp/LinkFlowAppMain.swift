@@ -97,10 +97,12 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let popoverController = StatusBarPopoverController()
     private let clipboardMonitor = ClipboardMonitor()
     private let clipboardDropBarController = ClipboardDropBarController()
+    private var longPressMagnetManager: LongPressLinkMagnetManager!
     private var receivedURLOnLaunch = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         appState = AppState()
+        longPressMagnetManager = LongPressLinkMagnetManager(appState: appState)
 
         // 尽早注册 AppleEvent 监听，确保冷启动时收到的首个链接不丢失且保留 senderPID
         NSAppleEventManager.shared().setEventHandler(
@@ -127,6 +129,10 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             self?.appState.updateManager.checkAutomaticallyIfNeeded()
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        appState.refreshAccessibilityStatus()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -166,6 +172,7 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             guard let self else { return }
             self.popoverController.dismiss()
             self.clipboardDropBarController.dismissImmediately()
+            self.longPressMagnetManager.dismissPanelIfVisible()
             self.hudController.show(
                 evaluation: evaluation,
                 browsers: self.appState.visibleHUDBrowsers,
@@ -185,6 +192,7 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         appState.onMenuStateChanged = { [weak self] in
             self?.refreshStatusBarAppearance()
             self?.syncClipboardMonitorState()
+            self?.longPressMagnetManager.syncEnabledState()
         }
 
         appState.updateManager.onUpdateStateChanged = { [weak self] in
@@ -203,20 +211,25 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             self?.statusItem.button?.highlight(visible)
             if visible {
                 self?.clipboardDropBarController.dismissImmediately()
+                self?.longPressMagnetManager.dismissPanelIfVisible()
             }
         }
 
-        clipboardMonitor.onWebURLCopied = { [weak self] url in
+        longPressMagnetManager.onActionSucceeded = { [weak self] in
+            self?.pulseStatusBarIcon()
+        }
+
+        clipboardMonitor.onWebURLsCopied = { [weak self] urls in
             guard let self else { return }
             guard !self.popoverController.isShown else { return }
             let clipSource = SourceAppInfo(bundleId: nil, name: "剪贴板", appPath: nil, pid: nil, processNames: [], resolutionMethod: "clipboard-ask")
             self.clipboardDropBarController.show(
-                url: url,
+                urls: urls,
                 browsers: self.appState.visibleHUDBrowsers,
                 trackingConfig: self.appState.config.trackingClean,
                 relativeTo: self.statusItem.button,
-                onSelect: { [weak self] target in
-                    self?.appState.openURLDirectly(url, in: target, sourceApp: clipSource)
+                onSelect: { [weak self] chosenURL, target in
+                    self?.appState.openURLDirectly(chosenURL, in: target, sourceApp: clipSource)
                 },
                 onCleanCopy: { [weak self] cleanedURL in
                     self?.appState.copyToClipboard(cleanedURL.absoluteString)
@@ -226,13 +239,18 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
 
         syncClipboardMonitorState()
+        longPressMagnetManager.syncEnabledState()
     }
 
     private func syncClipboardMonitorState() {
-        let shouldMonitor = appState.config.alwaysAskWithHUD && !appState.config.isPaused
-        clipboardMonitor.setEnabled(shouldMonitor)
-        if !shouldMonitor {
+        if appState.config.isPaused {
+            clipboardMonitor.setMode(.disabled)
             clipboardDropBarController.dismissImmediately()
+        } else if appState.config.alwaysAskWithHUD {
+            clipboardMonitor.setMode(.alwaysOnCopy)
+        } else {
+            // 自动模式：单次 ⌘C 静默不打扰；快速连按两下 ⌘C 自动唤出多链接灵动浮条
+            clipboardMonitor.setMode(.doubleCopyOnly)
         }
     }
 

@@ -162,7 +162,143 @@ struct SettingsView: View {
                     }
                 }
 
-                // 4. 链接追踪参数净化
+                // 4. 长按鼠标左键吸附纯文本链接
+                settingsCard(title: "长按左键吸附纯文本链接", icon: "link.circle") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle("启用「长按鼠标左键」自动吸附附近未高亮链接", isOn: Binding(
+                            get: { appState.config.longPressMagnet.isEnabled },
+                            set: { enabled in
+                                appState.config.longPressMagnet.isEnabled = enabled
+                                appState.saveConfig()
+                                if enabled && !AccessibilityPermissionHelper.isTrusted {
+                                    AccessibilityPermissionHelper.requestAuthorizationAndOpenSettings()
+                                }
+                            }
+                        ))
+
+                        Text("原地按住左键不动即可吸附光标附近链接（支持裸域名与同行多链接切换），可顺势滑到浏览器图标松手秒开；拖选文字或附近无链接时 100% 静默。另在自动模式下快速连按两下 ⌘C 也可零权限唤出顶部多链接浮条。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+
+                        // 辅助功能权限状态条
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(appState.isAccessibilityTrusted ? Color.green : Color.orange)
+                                .frame(width: 8, height: 8)
+                            Text(
+                                appState.isAccessibilityTrusted
+                                    ? "辅助功能权限已就绪（纯只读查询，不拦截鼠标事件）"
+                                    : "需要「辅助功能」权限以读取光标下的纯文本链接"
+                            )
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(appState.isAccessibilityTrusted ? .primary.opacity(0.85) : .orange)
+
+                            Spacer()
+
+                            if !appState.isAccessibilityTrusted {
+                                Button("前往授权") {
+                                    AccessibilityPermissionHelper.requestAuthorizationAndOpenSettings()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+
+                            Button("刷新状态") {
+                                appState.refreshAccessibilityStatus()
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(appState.isAccessibilityTrusted ? Color.green.opacity(0.08) : Color.orange.opacity(0.11))
+                        )
+
+                        if appState.config.longPressMagnet.isEnabled {
+                            // 触发时长调节
+                            HStack(spacing: 12) {
+                                Text("长按触发时长")
+                                    .font(.system(size: 12.5))
+                                Spacer()
+                                Picker("", selection: Binding(
+                                    get: { nearestHoldDurationPreset(appState.config.longPressMagnet.holdDuration) },
+                                    set: { val in
+                                        appState.config.longPressMagnet.holdDuration = val
+                                        appState.saveConfig()
+                                    }
+                                )) {
+                                    Text("偏快 (0.35s)").tag(0.35)
+                                    Text("适中 (0.45s)").tag(0.45)
+                                    Text("防误触 (0.60s)").tag(0.60)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: 250)
+                            }
+
+                            // 排除应用名单
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("排除应用名单（在这些应用中自动静默不触发）")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(.secondary)
+                                    Spacer()
+                                    Button {
+                                        presentExcludeAppPickerMenu()
+                                    } label: {
+                                        Label("添加应用", systemImage: "plus")
+                                    }
+                                    .controlSize(.small)
+
+                                    Button("恢复默认") {
+                                        appState.resetMagnetExcludedApps()
+                                    }
+                                    .controlSize(.small)
+                                }
+
+                                if appState.config.longPressMagnet.excludedBundleIds.isEmpty {
+                                    Text("当前未排除任何应用。")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                } else {
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 6)], alignment: .leading, spacing: 6) {
+                                        ForEach(appState.config.longPressMagnet.excludedBundleIds, id: \.self) { bid in
+                                            let displayName = resolveExcludedAppName(bundleId: bid)
+                                            HStack(spacing: 5) {
+                                                AppIconView(
+                                                    bundleId: bid,
+                                                    appPath: NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid)?.path,
+                                                    fallbackSymbol: "app.dashed",
+                                                    size: 14
+                                                )
+                                                Text(displayName)
+                                                    .font(.system(size: 11.5))
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 2)
+                                                Button {
+                                                    appState.removeMagnetExcludedApp(bundleId: bid)
+                                                } label: {
+                                                    Image(systemName: "xmark")
+                                                        .font(.system(size: 9, weight: .bold))
+                                                        .foregroundColor(.secondary)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(Color.primary.opacity(0.06))
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                            .help(bid)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. 链接追踪参数净化
                 settingsCard(title: "链接追踪参数净化（OAuth 认证链接自动保护）", icon: "sparkles") {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle("自动剥离网址中的追踪参数（如 utm_*、fbclid、spm_id_from、vd_source 等）", isOn: Binding(
@@ -439,6 +575,56 @@ struct SettingsView: View {
         appState.newTrackingParam = ""
     }
 
+    private func nearestHoldDurationPreset(_ value: Double) -> Double {
+        let presets = [0.35, 0.45, 0.60]
+        return presets.min(by: { abs($0 - value) < abs($1 - value) }) ?? 0.45
+    }
+
+    private func resolveExcludedAppName(bundleId: String) -> String {
+        if let app = appState.installedApps.first(where: { $0.bundleId?.caseInsensitiveCompare(bundleId) == .orderedSame }) {
+            return app.name
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
+            return BrowserScanner.resolveDisplayName(for: url, bundle: Bundle(url: url))
+        }
+        let known: [String: String] = [
+            "com.apple.Terminal": "终端",
+            "com.googlecode.iterm2": "iTerm2",
+            "dev.warp.Warp-Stable": "Warp",
+            "com.microsoft.VSCode": "VS Code",
+            "com.todesktop.230313mzl4w4u92": "Cursor",
+            "com.apple.dt.Xcode": "Xcode",
+            "com.figma.Desktop": "Figma",
+            "com.adobe.Photoshop": "Photoshop"
+        ]
+        return known[bundleId] ?? bundleId.split(separator: ".").last.map(String.init) ?? bundleId
+    }
+
+    private func presentExcludeAppPickerMenu() {
+        let excludedSet = Set(appState.config.longPressMagnet.excludedBundleIds.map { $0.lowercased() })
+        let candidates = appState.installedApps.filter { app in
+            guard let bid = app.bundleId, !bid.isEmpty else { return false }
+            return bid.caseInsensitiveCompare(LinkFlowConstants.bundleIdentifier) != .orderedSame
+                && !excludedSet.contains(bid.lowercased())
+        }
+
+        let menu = NSMenu()
+        if candidates.isEmpty {
+            let empty = NSMenuItem(title: "暂无可添加的应用", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+        } else {
+            for app in candidates {
+                guard let bid = app.bundleId else { continue }
+                let item = SettingsMenuHelper.item(app.name, bundleId: bid, appPath: app.appPath) {
+                    appState.addMagnetExcludedApp(bundleId: bid)
+                }
+                menu.addItem(item)
+            }
+        }
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
     private func settingsCard<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(title, systemImage: icon)
@@ -453,5 +639,40 @@ struct SettingsView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(colorScheme == .light ? Color.black.opacity(0.09) : Color.primary.opacity(0.11), lineWidth: 1)
         )
+    }
+}
+
+private final class SettingsMenuBox: NSObject {
+    let handler: @MainActor () -> Void
+    init(_ handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+    }
+}
+
+@MainActor
+private final class SettingsMenuHelper: NSObject {
+    static let shared = SettingsMenuHelper()
+
+    static func item(
+        _ title: String,
+        bundleId: String? = nil,
+        appPath: String? = nil,
+        action: @escaping @MainActor () -> Void
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(invoke(_:)), keyEquivalent: "")
+        item.target = shared
+        item.representedObject = SettingsMenuBox(action)
+        if let bundleId, let icon = AppIconCache.icon(bundleId: bundleId, appPath: appPath) {
+            let copy = icon.copy() as? NSImage
+            copy?.size = NSSize(width: 16, height: 16)
+            item.image = copy
+        }
+        return item
+    }
+
+    @objc private func invoke(_ sender: NSMenuItem) {
+        if let box = sender.representedObject as? SettingsMenuBox {
+            box.handler()
+        }
     }
 }

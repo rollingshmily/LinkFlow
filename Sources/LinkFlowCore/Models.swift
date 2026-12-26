@@ -315,6 +315,33 @@ public struct TrackingCleanConfig: Codable, Hashable {
     ]
 }
 
+public struct LongPressMagnetConfig: Codable, Hashable {
+    public var isEnabled: Bool
+    public var holdDuration: Double
+    public var excludedBundleIds: [String]
+
+    public init(
+        isEnabled: Bool = true,
+        holdDuration: Double = 0.45,
+        excludedBundleIds: [String] = LongPressMagnetConfig.defaultExcludedBundleIds
+    ) {
+        self.isEnabled = isEnabled
+        self.holdDuration = holdDuration
+        self.excludedBundleIds = excludedBundleIds
+    }
+
+    public static let defaultExcludedBundleIds: [String] = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "dev.warp.Warp-Stable",
+        "com.microsoft.VSCode",
+        "com.todesktop.230313mzl4w4u92",
+        "com.apple.dt.Xcode",
+        "com.figma.Desktop",
+        "com.adobe.Photoshop"
+    ]
+}
+
 // MARK: - App Config & Route Logs
 
 public struct AppConfig: Codable, Hashable {
@@ -328,6 +355,7 @@ public struct AppConfig: Codable, Hashable {
     public var hiddenBrowserBundleIds: [String]
     public var browserOrderBundleIds: [String]
     public var trackingClean: TrackingCleanConfig
+    public var longPressMagnet: LongPressMagnetConfig
     public var showMenuBarNotifications: Bool
     public var maxHistoryCount: Int
 
@@ -342,6 +370,7 @@ public struct AppConfig: Codable, Hashable {
         hiddenBrowserBundleIds: [String] = [],
         browserOrderBundleIds: [String] = [],
         trackingClean: TrackingCleanConfig = TrackingCleanConfig(),
+        longPressMagnet: LongPressMagnetConfig = LongPressMagnetConfig(),
         showMenuBarNotifications: Bool = false,
         maxHistoryCount: Int = 200
     ) {
@@ -355,6 +384,7 @@ public struct AppConfig: Codable, Hashable {
         self.hiddenBrowserBundleIds = hiddenBrowserBundleIds
         self.browserOrderBundleIds = browserOrderBundleIds
         self.trackingClean = trackingClean
+        self.longPressMagnet = longPressMagnet
         self.showMenuBarNotifications = showMenuBarNotifications
         self.maxHistoryCount = maxHistoryCount
     }
@@ -372,6 +402,7 @@ public struct AppConfig: Codable, Hashable {
         self.hiddenBrowserBundleIds = try c.decodeIfPresent([String].self, forKey: .hiddenBrowserBundleIds) ?? []
         self.browserOrderBundleIds = try c.decodeIfPresent([String].self, forKey: .browserOrderBundleIds) ?? []
         self.trackingClean = try c.decodeIfPresent(TrackingCleanConfig.self, forKey: .trackingClean) ?? TrackingCleanConfig()
+        self.longPressMagnet = try c.decodeIfPresent(LongPressMagnetConfig.self, forKey: .longPressMagnet) ?? LongPressMagnetConfig()
         self.showMenuBarNotifications = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarNotifications) ?? false
         self.maxHistoryCount = try c.decodeIfPresent(Int.self, forKey: .maxHistoryCount) ?? 200
     }
