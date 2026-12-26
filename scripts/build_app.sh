@@ -28,9 +28,25 @@ cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$ICNS_FILE" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 chmod +x "$APP_BUNDLE/Contents/MacOS/LinkFlow"
 
-echo "==> 5. Ad-hoc codesigning LinkFlow.app..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+SIGN_IDENTITY="${LINKFLOW_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+    CERT_HASH="$(security find-certificate -c "LinkFlow Code Signing" -a -Z 2>/dev/null | awk '/SHA-1 hash:/ {print $3; exit}')"
+    if [[ -n "$CERT_HASH" ]]; then
+        SIGN_IDENTITY="$CERT_HASH"
+    else
+        SIGN_IDENTITY="-"
+    fi
+fi
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "==> 5. Ad-hoc codesigning LinkFlow.app..."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+else
+    echo "==> 5. Codesigning LinkFlow.app with fixed certificate ($SIGN_IDENTITY)..."
+    codesign --force --deep --sign "$SIGN_IDENTITY" --identifier com.linkflow.app "$APP_BUNDLE"
+fi
 codesign --verify --deep --strict "$APP_BUNDLE"
+codesign -dr - "$APP_BUNDLE"
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/Resources/Info.plist")"
 ZIP_ARCHIVE="$BUILD_DIR/LinkFlow-${VERSION}-macOS-arm64.zip"

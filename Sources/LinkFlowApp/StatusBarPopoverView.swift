@@ -52,6 +52,7 @@ final class StatusBarPopoverController {
         )
         viewModel.clipboardIndex = 0
         viewModel.expandedHistoryId = nil
+        viewModel.historyOpenInPrivate = false
         viewModel.isClipboardExpanded = false
         viewModel.clipboardOpenInPrivate = false
 
@@ -153,6 +154,7 @@ final class StatusBarPopoverViewModel: ObservableObject {
     @Published var clipboardURLs: [URL] = []
     @Published var clipboardIndex: Int = 0
     @Published var expandedHistoryId: UUID?
+    @Published var historyOpenInPrivate: Bool = false
     @Published var isClipboardExpanded: Bool = false
     @Published var clipboardOpenInPrivate: Bool = false
 
@@ -697,53 +699,224 @@ struct StatusBarControlCenterView: View {
     private func recentRow(_ entry: RouteLogEntry) -> some View {
         let host = URL(string: entry.finalURL)?.host ?? entry.finalURL
         let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let isExpanded = viewModel.expandedHistoryId == entry.id
+        let allBrowsers = appState.orderedBrowsers
+        let hasPrivateBrowser = allBrowsers.contains(where: \.supportsPrivateMode)
+        let parsedURL = URL(string: entry.finalURL)
+        let canAssignSourceRule = entry.sourceApp.name != "剪贴板" && entry.sourceApp.name != "拖入链接"
 
-        return Button {
-            presentRecentRowMenu(for: entry)
-        } label: {
-            HStack(spacing: 8) {
-                AppIconView(
-                    bundleId: entry.sourceApp.bundleId,
-                    appPath: entry.sourceApp.appPath,
-                    fallbackSymbol: entry.sourceApp.name == "剪贴板" ? "doc.on.clipboard" : "app.dashed",
-                    fallbackName: entry.sourceApp.name,
-                    size: 18
-                )
+        return HStack(spacing: 5) {
+            if !isExpanded {
+                // 收起态：点击整行原地向左弹簧滑开全部浏览器重开与复制动作
+                Button {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
+                        viewModel.expandedHistoryId = entry.id
+                        viewModel.historyOpenInPrivate = false
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        AppIconView(
+                            bundleId: entry.sourceApp.bundleId,
+                            appPath: entry.sourceApp.appPath,
+                            fallbackSymbol: entry.sourceApp.name == "剪贴板" ? "doc.on.clipboard" : "app.dashed",
+                            fallbackName: entry.sourceApp.name,
+                            size: 18
+                        )
 
-                Text(cleanHost)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                        Text(cleanHost)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
-                Spacer(minLength: 6)
+                        Spacer(minLength: 6)
 
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(.secondary.opacity(0.65))
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(.secondary.opacity(0.65))
 
-                if let targetBid = entry.targetBundleId {
-                    AppIconView(
-                        bundleId: targetBid,
-                        appPath: nil,
-                        fallbackSymbol: "globe",
-                        size: 18
-                    )
-                } else {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 11))
-                        .foregroundColor(.teal)
-                        .frame(width: 18, height: 18)
+                        if let targetBid = entry.targetBundleId {
+                            AppIconView(
+                                bundleId: targetBid,
+                                appPath: nil,
+                                fallbackSymbol: "globe",
+                                size: 18
+                            )
+                        } else {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 11))
+                                .foregroundColor(.teal)
+                                .frame(width: 18, height: 18)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            } else {
+                // 展开态：原地向左弹簧滑开全部浏览器图标 + 无痕开关 + 复制链接（零弹窗遮挡）
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(allBrowsers) { browser in
+                            let isSameTarget = browser.bundleId == entry.targetBundleId
+                            let usePrivate = viewModel.historyOpenInPrivate && browser.supportsPrivateMode
+
+                            Button {
+                                if let url = parsedURL {
+                                    let target = BrowserTarget(
+                                        bundleId: browser.bundleId,
+                                        displayName: browser.name,
+                                        appPath: browser.appPath,
+                                        openInPrivateMode: usePrivate
+                                    )
+                                    appState.openURLDirectly(url, in: target, sourceApp: entry.sourceApp)
+                                    onDismiss()
+                                }
+                            } label: {
+                                AppIconView(
+                                    bundleId: browser.bundleId,
+                                    appPath: browser.appPath,
+                                    fallbackSymbol: "globe",
+                                    size: 17
+                                )
+                                .frame(width: 26, height: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(
+                                            usePrivate
+                                                ? Color.purple.opacity(0.18)
+                                                : (isSameTarget ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07))
+                                        )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(
+                                            usePrivate
+                                                ? Color.purple.opacity(0.75)
+                                                : (isSameTarget ? Color.accentColor.opacity(0.65) : Color.clear),
+                                            lineWidth: 1
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help(
+                                usePrivate
+                                    ? "用 \(browser.name) 无痕窗口重开"
+                                    : (isSameTarget ? "用 \(browser.name) 再次打开（右键可设为规则）" : "换用 \(browser.name) 打开（右键可设为规则）")
+                            )
+                            .contextMenu {
+                                if browser.supportsPrivateMode, let url = parsedURL {
+                                    Button("用 \(browser.name) 无痕窗口打开") {
+                                        let target = BrowserTarget(
+                                            bundleId: browser.bundleId,
+                                            displayName: browser.name,
+                                            appPath: browser.appPath,
+                                            openInPrivateMode: true
+                                        )
+                                        appState.openURLDirectly(url, in: target, sourceApp: entry.sourceApp)
+                                        onDismiss()
+                                    }
+                                }
+                                if canAssignSourceRule {
+                                    Button("将「\(entry.sourceApp.name)」默认规则设为 \(browser.name)") {
+                                        let target = BrowserTarget(
+                                            bundleId: browser.bundleId,
+                                            displayName: browser.name,
+                                            appPath: browser.appPath
+                                        )
+                                        appState.quickAssignRule(for: entry.sourceApp, target: target)
+                                    }
+                                }
+                            }
+                        }
+
+                        if hasPrivateBrowser {
+                            Button {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                    viewModel.historyOpenInPrivate.toggle()
+                                }
+                            } label: {
+                                Image(systemName: "eye.slash.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(viewModel.historyOpenInPrivate ? .white : .secondary)
+                                    .frame(width: 25, height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(viewModel.historyOpenInPrivate ? Color.purple.opacity(0.88) : Color.primary.opacity(0.07))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(viewModel.historyOpenInPrivate ? "无痕重开已开启" : "切换无痕重开")
+                        }
+
+                        Button {
+                            appState.copyToClipboard(entry.finalURL)
+                            onDismiss()
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.primary.opacity(0.78))
+                                .frame(width: 25, height: 24)
+                                .background(Color.primary.opacity(0.07))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help("复制链接")
+                    }
+                }
+                .transition(.asymmetric(
+                    insertion: .move(edge: .trailing).combined(with: .opacity),
+                    removal: .move(edge: .trailing).combined(with: .opacity)
+                ))
+
+                // 最右侧锚定收起按钮（与上方剪贴板卡片展开收起手感 100% 一致）
+                Button {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
+                        viewModel.expandedHistoryId = nil
+                        viewModel.historyOpenInPrivate = false
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                        .frame(width: 24, height: 24)
+                        .background(Color.accentColor.opacity(0.15))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("收起")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 32)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isExpanded ? Color.accentColor.opacity(colorScheme == .light ? 0.08 : 0.14) : Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(isExpanded ? Color.accentColor.opacity(0.24) : Color.clear, lineWidth: 1)
+        )
+        .clipped()
+        .contextMenu {
+            if canAssignSourceRule {
+                Menu("将「\(entry.sourceApp.name)」规则设为") {
+                    ForEach(allBrowsers) { browser in
+                        Button(browser.name) {
+                            let target = BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
+                            appState.quickAssignRule(for: entry.sourceApp, target: target)
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.04))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Button("复制链接") {
+                appState.copyToClipboard(entry.finalURL)
+                onDismiss()
+            }
         }
-        .buttonStyle(.plain)
-        .help("\(entry.sourceApp.name) → \(entry.targetLabel)\n\(entry.finalURL)\n点击可换浏览器重开或改规则")
+        .help("\(entry.sourceApp.name) → \(entry.targetLabel)\n\(entry.finalURL)\n点击原地展开浏览器重开")
     }
 
     // MARK: - AppKit Native Context Menus (像素级视觉 + 原生菜单零妥协)
@@ -767,48 +940,6 @@ struct StatusBarControlCenterView: View {
         menu.addItem(PopoverMenuHelper.item("退出 LinkFlow", symbol: "power") {
             onQuit()
         })
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    }
-
-    private func presentRecentRowMenu(for entry: RouteLogEntry) {
-        let menu = NSMenu()
-        if let url = URL(string: entry.finalURL) {
-            let header = NSMenuItem(title: "换浏览器重开", action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
-
-            for browser in appState.orderedBrowsers {
-                let isSame = browser.bundleId == entry.targetBundleId
-                let title = isSame ? "用 \(browser.name) 再次打开" : "换用 \(browser.name) 打开"
-                let item = PopoverMenuHelper.item(title, bundleId: browser.bundleId, appPath: browser.appPath) {
-                    let target = BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
-                    appState.openURLDirectly(url, in: target, sourceApp: entry.sourceApp)
-                    onDismiss()
-                }
-                menu.addItem(item)
-            }
-        }
-
-        menu.addItem(.separator())
-
-        let assignItem = NSMenuItem(title: "将「\(entry.sourceApp.name)」规则设为", action: nil, keyEquivalent: "")
-        assignItem.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
-        let assignSub = NSMenu()
-        for browser in appState.orderedBrowsers {
-            assignSub.addItem(PopoverMenuHelper.item(browser.name, bundleId: browser.bundleId, appPath: browser.appPath) {
-                let target = BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
-                appState.quickAssignRule(for: entry.sourceApp, target: target)
-            })
-        }
-        assignItem.submenu = assignSub
-        menu.addItem(assignItem)
-
-        menu.addItem(.separator())
-        menu.addItem(PopoverMenuHelper.item("复制链接", symbol: "doc.on.doc") {
-            appState.copyToClipboard(entry.finalURL)
-            onDismiss()
-        })
-
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 

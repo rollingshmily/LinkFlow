@@ -188,7 +188,7 @@ struct SettingsView: View {
                             Text(
                                 appState.isAccessibilityTrusted
                                     ? "辅助功能权限已就绪（纯只读查询，不拦截鼠标事件）"
-                                    : "需要「辅助功能」权限以读取光标下的纯文本链接"
+                                    : "需要「辅助功能」权限读取光标下链接（若更新后未生效，重拨开关即可）"
                             )
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(appState.isAccessibilityTrusted ? .primary.opacity(0.85) : .orange)
@@ -257,13 +257,16 @@ struct SettingsView: View {
                                     .controlSize(.small)
                                 }
 
-                                if appState.config.longPressMagnet.excludedBundleIds.isEmpty {
-                                    Text("当前未排除任何应用。")
+                                let visibleExcludedIds = appState.config.longPressMagnet.excludedBundleIds.filter {
+                                    NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+                                }
+                                if visibleExcludedIds.isEmpty {
+                                    Text("当前本机暂无已排除的已安装应用，可点击右上角「+ 添加应用」。")
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                 } else {
                                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 6)], alignment: .leading, spacing: 6) {
-                                        ForEach(appState.config.longPressMagnet.excludedBundleIds, id: \.self) { bid in
+                                        ForEach(visibleExcludedIds, id: \.self) { bid in
                                             let displayName = resolveExcludedAppName(bundleId: bid)
                                             HStack(spacing: 5) {
                                                 AppIconView(
