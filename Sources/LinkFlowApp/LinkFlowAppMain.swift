@@ -117,7 +117,8 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "LinkFlow")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "LinkFlow 浏览器分流"
+            // 显式置空 toolTip，避免触发 macOS NSStatusBarButton 坐标漂移导致桌面凭空飘出幽灵气泡
+            button.toolTip = nil
         }
         rebuildStatusMenu()
     }
