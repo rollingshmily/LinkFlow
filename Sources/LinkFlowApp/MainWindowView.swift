@@ -172,14 +172,16 @@ struct MainWindowView: View {
                 .frame(height: 1)
             HStack(spacing: 6) {
                 Circle()
-                    .fill(appState.config.isPaused ? Color.orange : (appState.defaultBrowserStatus.isLinkFlowDefault ? Color.green : Color.secondary))
+                    .fill(
+                        appState.config.isPaused
+                            ? Color.orange
+                            : (appState.config.alwaysAskWithHUD
+                                ? Color.purple
+                                : (appState.defaultBrowserStatus.isLinkFlowDefault ? Color.green : Color.secondary))
+                    )
                     .frame(width: 7.5, height: 7.5)
                     .shadow(color: (appState.defaultBrowserStatus.isLinkFlowDefault ? Color.green : Color.clear).opacity(0.55), radius: 3)
-                Text(
-                    appState.config.isPaused
-                        ? "已暂停"
-                        : (appState.defaultBrowserStatus.isLinkFlowDefault ? (isCompact ? "已接管" : "已接管默认浏览器") : (isCompact ? "未设默认" : "尚未设为默认"))
-                )
+                Text(sidebarStatusText(isCompact: isCompact))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
@@ -195,6 +197,22 @@ struct MainWindowView: View {
             .padding(.horizontal, isCompact ? 10 : 12)
             .padding(.bottom, 11)
         }
+    }
+
+    private func sidebarStatusText(isCompact: Bool) -> String {
+        if appState.config.isPaused {
+            if let remain = appState.remainingPauseMinutes {
+                return "暂停 \(remain)m"
+            }
+            return "已暂停"
+        }
+        if appState.config.alwaysAskWithHUD {
+            return isCompact ? "询问模式" : "每次询问选择器"
+        }
+        if appState.defaultBrowserStatus.isLinkFlowDefault {
+            return isCompact ? "已接管" : "已接管默认浏览器"
+        }
+        return isCompact ? "未设默认" : "尚未设为默认"
     }
 
     private func updateAvailableBanner(release: GitHubReleaseInfo) -> some View {

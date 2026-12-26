@@ -322,6 +322,7 @@ public struct AppConfig: Codable, Hashable {
     public var defaultBrowser: BrowserTarget
     public var rules: [RoutingRule]
     public var isPaused: Bool
+    public var alwaysAskWithHUD: Bool
     public var hudModifierKey: HUDModifierKey
     public var showHUDWhenNoRuleMatches: Bool
     public var hiddenBrowserBundleIds: [String]
@@ -335,6 +336,7 @@ public struct AppConfig: Codable, Hashable {
         defaultBrowser: BrowserTarget = .safariFallback,
         rules: [RoutingRule] = [],
         isPaused: Bool = false,
+        alwaysAskWithHUD: Bool = false,
         hudModifierKey: HUDModifierKey = .option,
         showHUDWhenNoRuleMatches: Bool = false,
         hiddenBrowserBundleIds: [String] = [],
@@ -347,6 +349,7 @@ public struct AppConfig: Codable, Hashable {
         self.defaultBrowser = defaultBrowser
         self.rules = rules
         self.isPaused = isPaused
+        self.alwaysAskWithHUD = alwaysAskWithHUD
         self.hudModifierKey = hudModifierKey
         self.showHUDWhenNoRuleMatches = showHUDWhenNoRuleMatches
         self.hiddenBrowserBundleIds = hiddenBrowserBundleIds
@@ -354,6 +357,23 @@ public struct AppConfig: Codable, Hashable {
         self.trackingClean = trackingClean
         self.showMenuBarNotifications = showMenuBarNotifications
         self.maxHistoryCount = maxHistoryCount
+    }
+
+    /// 显式兼容解码：旧版本 config.json 缺少新增字段时平滑使用默认值，绝不丢失用户已有规则
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.defaultBrowser = try c.decodeIfPresent(BrowserTarget.self, forKey: .defaultBrowser) ?? .safariFallback
+        self.rules = try c.decodeIfPresent([RoutingRule].self, forKey: .rules) ?? []
+        self.isPaused = try c.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false
+        self.alwaysAskWithHUD = try c.decodeIfPresent(Bool.self, forKey: .alwaysAskWithHUD) ?? false
+        self.hudModifierKey = try c.decodeIfPresent(HUDModifierKey.self, forKey: .hudModifierKey) ?? .option
+        self.showHUDWhenNoRuleMatches = try c.decodeIfPresent(Bool.self, forKey: .showHUDWhenNoRuleMatches) ?? false
+        self.hiddenBrowserBundleIds = try c.decodeIfPresent([String].self, forKey: .hiddenBrowserBundleIds) ?? []
+        self.browserOrderBundleIds = try c.decodeIfPresent([String].self, forKey: .browserOrderBundleIds) ?? []
+        self.trackingClean = try c.decodeIfPresent(TrackingCleanConfig.self, forKey: .trackingClean) ?? TrackingCleanConfig()
+        self.showMenuBarNotifications = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarNotifications) ?? false
+        self.maxHistoryCount = try c.decodeIfPresent(Int.self, forKey: .maxHistoryCount) ?? 200
     }
 }
 

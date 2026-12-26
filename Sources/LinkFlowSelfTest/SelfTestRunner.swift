@@ -128,6 +128,29 @@ enum LinkFlowSelfTestMain {
             expect(UpdateService.isNewerVersion("1.0.0", than: "1.0.1") == false, "1.0.0 < 1.0.1")
         }
 
+        run("剪贴板链接提取与询问模式 / 旧配置向后兼容") {
+            let direct = ClipboardURLParser.extractFirstWebURL(from: "  https://github.com/rollingshmily/LinkFlow  ")
+            expect(direct?.absoluteString == "https://github.com/rollingshmily/LinkFlow", "Should parse direct URL")
+
+            let sharedText = ClipboardURLParser.extractFirstWebURL(from: "快来看看这个好用的开源项目 https://example.com/demo?utm_source=wx 太香了")
+            expect(sharedText?.host == "example.com", "Should extract URL embedded in share text")
+
+            let plainText = ClipboardURLParser.extractFirstWebURL(from: "这是一段没有链接的普通文本")
+            expect(plainText == nil, "Plain text should return nil")
+
+            // 询问模式应忽略普通规则并直接返回 .askWithHUD
+            let askConfig = AppConfig(defaultBrowser: chrome, rules: [RoutingRule(name: "", target: safari)], alwaysAskWithHUD: true)
+            let askEval = RuleEngine.evaluate(url: URL(string: "https://apple.com")!, sourceApp: .unknown, config: askConfig)
+            expect(askEval.action == .askWithHUD, "alwaysAskWithHUD should force .askWithHUD")
+
+            // 旧版 config.json 缺少 alwaysAskWithHUD 字段时应无损解码
+            let legacyJSON = """
+            {"schemaVersion":1,"defaultBrowser":{"bundleId":"com.apple.Safari","displayName":"Safari","openInPrivateMode":false},"rules":[],"isPaused":false,"hudModifierKey":"option","showHUDWhenNoRuleMatches":false,"hiddenBrowserBundleIds":[],"browserOrderBundleIds":[],"trackingClean":{"isEnabled":true,"stripQueryParams":["utm_source"]},"showMenuBarNotifications":false,"maxHistoryCount":200}
+            """.data(using: .utf8)!
+            let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
+            expect(decodedLegacy.alwaysAskWithHUD == false, "Legacy JSON should decode with alwaysAskWithHUD = false")
+        }
+
         run("防循环自跳转保护") {
             let selfTarget = BrowserTarget(bundleId: LinkFlowConstants.bundleIdentifier, displayName: "LinkFlow")
             let config = AppConfig(defaultBrowser: selfTarget, rules: [])

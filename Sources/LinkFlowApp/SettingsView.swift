@@ -113,9 +113,23 @@ struct SettingsView: View {
 
                         Toggle("暂时暂停分流（全部链接直接走默认兜底浏览器）", isOn: Binding(
                             get: { appState.config.isPaused },
-                            set: {
-                                appState.config.isPaused = $0
-                                appState.saveConfig()
+                            set: { paused in
+                                if paused {
+                                    appState.pauseRouting(durationMinutes: nil)
+                                } else {
+                                    appState.resumeRouting()
+                                }
+                            }
+                        ))
+
+                        Toggle("每次点击外部链接都弹出 HUD 选择器（询问模式）", isOn: Binding(
+                            get: { appState.config.alwaysAskWithHUD },
+                            set: { enabled in
+                                if enabled {
+                                    appState.setRoutingModeAlwaysAsk()
+                                } else {
+                                    appState.setRoutingModeAuto()
+                                }
                             }
                         ))
 

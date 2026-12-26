@@ -21,6 +21,18 @@ public enum RuleEngine {
             )
         }
 
+        if config.alwaysAskWithHUD {
+            return RouteEvaluationResult(
+                originalURL: url,
+                cleanedURL: effectiveURL,
+                strippedParamCount: cleanResult.strippedCount,
+                sourceApp: sourceApp,
+                matchedRule: nil,
+                action: .askWithHUD,
+                targetBrowser: safeTarget(config.defaultBrowser)
+            )
+        }
+
         for rule in config.rules where rule.isEnabled {
             if matches(rule: rule, url: effectiveURL, sourceApp: sourceApp) {
                 return RouteEvaluationResult(
