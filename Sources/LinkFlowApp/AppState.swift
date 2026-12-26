@@ -42,6 +42,7 @@ final class AppState: ObservableObject {
     @Published var defaultBrowserStatus: DefaultBrowserStatus
     @Published var launchAtLogin: Bool
     @Published var isAccessibilityTrusted: Bool = AccessibilityPermissionHelper.isTrusted
+    @Published var isRecordingClipboardShortcut: Bool = false
     @Published var pauseResumeDate: Date?
     @Published var statusBanner: String?
     @Published var quickCreateRuleDraft: RoutingRule?
@@ -75,6 +76,42 @@ final class AppState: ObservableObject {
 
     private var recentEventKeys: [(key: String, date: Date)] = []
     private var pauseTimer: Timer?
+    private var shortcutRecorderMonitor: Any?
+
+    func beginRecordingClipboardShortcut() {
+        stopRecordingClipboardShortcut()
+        isRecordingClipboardShortcut = true
+        onMenuStateChanged?()
+
+        shortcutRecorderMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 { // Esc 取消录制
+                self.stopRecordingClipboardShortcut()
+                return nil
+            }
+            if let recorded = ClipboardShortcutHelper.shortcut(from: event) {
+                self.config.clipboardDropBarShortcut = recorded
+                self.config.clipboardDropBarMode = .doubleHotkey
+                self.stopRecordingClipboardShortcut()
+                self.saveConfig()
+                self.showBanner("已设置双击快捷键：连按两下 \(recorded.displayString)")
+                return nil
+            }
+            NSSound.beep()
+            return nil
+        }
+    }
+
+    func stopRecordingClipboardShortcut() {
+        if let shortcutRecorderMonitor {
+            NSEvent.removeMonitor(shortcutRecorderMonitor)
+            self.shortcutRecorderMonitor = nil
+        }
+        if isRecordingClipboardShortcut {
+            isRecordingClipboardShortcut = false
+            onMenuStateChanged?()
+        }
+    }
 
     init(configStore: ConfigStore = ConfigStore()) {
         self.configStore = configStore

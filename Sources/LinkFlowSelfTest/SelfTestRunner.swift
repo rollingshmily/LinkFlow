@@ -149,7 +149,20 @@ enum LinkFlowSelfTestMain {
             """.data(using: .utf8)!
             let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
             expect(decodedLegacy.alwaysAskWithHUD == false, "Legacy JSON should decode with alwaysAskWithHUD = false")
-            expect(decodedLegacy.longPressMagnet.isEnabled == true && decodedLegacy.longPressMagnet.holdDuration == 0.45, "Legacy JSON should decode default longPressMagnet")
+            expect(decodedLegacy.longPressMagnet.isEnabled == true && decodedLegacy.longPressMagnet.holdDuration == 0.45 && decodedLegacy.longPressMagnet.triggerOnTextSelection == false, "Legacy JSON should decode default longPressMagnet")
+            expect(decodedLegacy.clipboardDropBarMode == .always && decodedLegacy.clipboardDropBarShortcut == .defaultCommandC, "Legacy JSON should decode default clipboardDropBar settings")
+
+            // 快捷键展示格式化校验
+            let customShortcut = ClipboardDropBarShortcut(keyCode: 37, modifierMask: 2 | 8, keyLabel: "L")
+            expect(customShortcut.displayString == "⌥⇧L", "Custom shortcut displayString mismatch: \(customShortcut.displayString)")
+            expect(ClipboardDropBarShortcut.defaultCommandC.displayString == "⌘C", "Default shortcut should be ⌘C")
+
+            // v1.3.0 格式（仅有 isEnabled/holdDuration/excludedBundleIds，缺少 triggerOnTextSelection）兼容解码
+            let v130MagnetJSON = """
+            {"isEnabled":true,"holdDuration":0.35,"excludedBundleIds":["com.apple.Terminal"]}
+            """.data(using: .utf8)!
+            let decodedMagnet = try JSONDecoder().decode(LongPressMagnetConfig.self, from: v130MagnetJSON)
+            expect(decodedMagnet.triggerOnTextSelection == false && decodedMagnet.holdDuration == 0.35, "v1.3.0 LongPressMagnetConfig should decode cleanly with triggerOnTextSelection = false")
         }
 
         run("多链接提取、裸域名自动补全与文件名防误判（v1.3.0）") {

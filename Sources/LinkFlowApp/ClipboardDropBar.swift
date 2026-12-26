@@ -2,37 +2,53 @@ import AppKit
 import LinkFlowCore
 import SwiftUI
 
-/// 轻量剪贴板变化监听器（零权限、每 0.30s 仅比对整型 changeCount）：
-/// - 询问模式（`alwaysAskWithHUD == true`）：单次复制含链接文本即滑落顶部灵动浮条；
-/// - 自动模式（`alwaysAskWithHUD == false`）：单次复制 100% 静默不打扰；0.85 秒内快速连按两下 ⌘C（Double Copy）自动唤出灵动浮条，作为零权限全场景兜底。
+/// 轻量剪贴板变化与双击自定义快捷键监听器：
+/// - `always`：每次复制含链接文本即滑落顶部灵动浮条（全局接管 / 询问模式均生效）；
+/// - `doubleHotkey(shortcut)`：平时单次复制安静不打扰，快速连按两下自定义快捷键（默认 ⌘C）即唤出顶部多链接浮条；
+///   - 默认 ⌘C 同时采用 0.10s 高频整型轮询（零权限）+ 纯只读按键双击检测（毫秒级不漏检）；
+///   - 其他自定义快捷键通过纯只读全局按键双击触发，直接读取剪贴板（若剪贴板为空则顺带尝试读取当前选中文本）。
 @MainActor
 final class ClipboardMonitor {
     enum Mode: Equatable {
         case disabled
-        case alwaysOnCopy      // 询问模式：单次复制即弹
-        case doubleCopyOnly    // 自动模式：连按两下 ⌘C 才弹
+        case always
+        case doubleHotkey(ClipboardDropBarShortcut)
     }
 
     private var mode: Mode = .disabled
     private var timer: Timer?
+    private var globalKeyMonitor: Any?
+    private var localKeyMonitor: Any?
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var ignoredChangeCount: Int?
 
-    // 用于去重（防 1.5s 内重复闪弹）与自动模式 Double-Copy 判定
+    // 用于去重（防短时间重复闪弹）与双击判定
     private var lastEmittedSignature: String?
     private var lastEmittedDate: Date = .distantPast
     private var lastAutoCopySignature: String?
     private var lastAutoCopyDate: Date = .distantPast
+    private var lastHotkeyTapDate: Date = .distantPast
 
+    /// 当设置页正在录制新快捷键时置为 true，防止录制过程误触发浮条
+    var isPausedForShortcutRecording: Bool = false
     var onWebURLsCopied: (([URL]) -> Void)?
 
     func setMode(_ newMode: Mode) {
         guard mode != newMode else { return }
         mode = newMode
-        if newMode == .disabled {
-            stop()
-        } else {
-            start()
+        stopAll()
+
+        switch newMode {
+        case .disabled:
+            break
+        case .always:
+            startPasteboardPolling(interval: 0.25)
+        case .doubleHotkey(let shortcut):
+            startKeyMonitors()
+            if shortcut.isDefaultCommandC {
+                // 0.10s 轻量整型轮询，确保即便未授辅助功能权限，极速连按两下 ⌘C 也不漏检
+                startPasteboardPolling(interval: 0.10)
+            }
         }
     }
 
@@ -43,10 +59,9 @@ final class ClipboardMonitor {
         lastChangeCount = current
     }
 
-    private func start() {
-        guard timer == nil else { return }
+    private func startPasteboardPolling(interval: TimeInterval) {
         lastChangeCount = NSPasteboard.general.changeCount
-        let t = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.pollPasteboard()
             }
@@ -55,16 +70,80 @@ final class ClipboardMonitor {
         timer = t
     }
 
-    private func stop() {
+    private func startKeyMonitors() {
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            Task { @MainActor in
+                self?.handleKeyDown(event)
+            }
+        }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            Task { @MainActor in
+                self?.handleKeyDown(event)
+            }
+            return event
+        }
+    }
+
+    private func stopAll() {
         timer?.invalidate()
         timer = nil
+        if let globalKeyMonitor {
+            NSEvent.removeMonitor(globalKeyMonitor)
+            self.globalKeyMonitor = nil
+        }
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
         lastAutoCopySignature = nil
+        lastHotkeyTapDate = .distantPast
+    }
+
+    private func handleKeyDown(_ event: NSEvent) {
+        guard !isPausedForShortcutRecording, !event.isARepeat else { return }
+        guard case .doubleHotkey(let shortcut) = mode else { return }
+
+        let mask = ClipboardShortcutHelper.modifierMask(from: event.modifierFlags)
+        guard event.keyCode == shortcut.keyCode && mask == shortcut.modifierMask else {
+            return
+        }
+
+        let now = Date()
+        if now.timeIntervalSince(lastHotkeyTapDate) <= 0.58 {
+            lastHotkeyTapDate = .distantPast
+            // 略微延迟 0.08s，等待第二次 ⌘C 将文本写入剪贴板
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                self?.emitFromCurrentClipboardOrSelection()
+            }
+        } else {
+            lastHotkeyTapDate = now
+        }
+    }
+
+    private func emitFromCurrentClipboardOrSelection() {
+        let pb = NSPasteboard.general
+        if let raw = pb.string(forType: .string) {
+            let urls = ClipboardURLParser.extractAllWebURLs(from: raw, limit: 8)
+            if !urls.isEmpty {
+                emitIfNotDuplicate(urls, dedupWindow: 0.9)
+                return
+            }
+        }
+
+        // 若自定义的是非 ⌘C 快捷键且剪贴板当前没有链接，顺带尝试读取无障碍当前选中文本
+        if let extracted = AXLinkMagnetExtractor.extractLinksFromCurrentSelection(
+            nearCocoaPoint: NSEvent.mouseLocation,
+            excludedBundleIds: []
+        ) {
+            emitIfNotDuplicate(extracted.urls, dedupWindow: 0.9)
+        }
     }
 
     private func pollPasteboard() {
         let pb = NSPasteboard.general
         let count = pb.changeCount
         guard count != lastChangeCount else { return }
+        let delta = count - lastChangeCount
         lastChangeCount = count
 
         if ignoredChangeCount == count {
@@ -83,30 +162,76 @@ final class ClipboardMonitor {
         case .disabled:
             return
 
-        case .alwaysOnCopy:
-            if lastEmittedSignature == signature && now.timeIntervalSince(lastEmittedDate) < 1.5 {
-                return
-            }
-            lastEmittedSignature = signature
-            lastEmittedDate = now
-            onWebURLsCopied?(urls)
+        case .always:
+            emitIfNotDuplicate(urls, dedupWindow: 1.4)
 
-        case .doubleCopyOnly:
-            // 自动模式：仅在 0.85 秒内连续两次复制同一段含链接文本时才主动召唤浮条
-            if lastAutoCopySignature == signature && now.timeIntervalSince(lastAutoCopyDate) <= 0.85 {
+        case .doubleHotkey(let shortcut):
+            guard shortcut.isDefaultCommandC else { return }
+            if (lastAutoCopySignature == signature && now.timeIntervalSince(lastAutoCopyDate) <= 0.90)
+                || (delta >= 2 && lastAutoCopySignature == signature) {
                 lastAutoCopySignature = nil
                 lastAutoCopyDate = .distantPast
-                if lastEmittedSignature == signature && now.timeIntervalSince(lastEmittedDate) < 1.5 {
-                    return
-                }
-                lastEmittedSignature = signature
-                lastEmittedDate = now
-                onWebURLsCopied?(urls)
+                emitIfNotDuplicate(urls, dedupWindow: 0.9)
             } else {
                 lastAutoCopySignature = signature
                 lastAutoCopyDate = now
             }
         }
+    }
+
+    private func emitIfNotDuplicate(_ urls: [URL], dedupWindow: TimeInterval) {
+        let now = Date()
+        let signature = urls.map(\.absoluteString).joined(separator: "\n")
+        if lastEmittedSignature == signature && now.timeIntervalSince(lastEmittedDate) < dedupWindow {
+            return
+        }
+        lastEmittedSignature = signature
+        lastEmittedDate = now
+        onWebURLsCopied?(urls)
+    }
+}
+
+/// 快捷键修饰键掩码与键名解析辅助
+enum ClipboardShortcutHelper {
+    static func modifierMask(from flags: NSEvent.ModifierFlags) -> UInt {
+        let clean = flags.intersection([.command, .option, .control, .shift])
+        var mask: UInt = 0
+        if clean.contains(.command) { mask |= 1 }
+        if clean.contains(.option) { mask |= 2 }
+        if clean.contains(.control) { mask |= 4 }
+        if clean.contains(.shift) { mask |= 8 }
+        return mask
+    }
+
+    static func shortcut(from event: NSEvent) -> ClipboardDropBarShortcut? {
+        let mask = modifierMask(from: event.modifierFlags)
+        // 要求至少带 ⌘ / ⌥ / ⌃ 之一，防止录成普通字母影响正常打字
+        guard (mask & (1 | 2 | 4)) != 0 else { return nil }
+        guard let label = keyLabel(for: event.keyCode, fallbackCharacters: event.charactersIgnoringModifiers) else {
+            return nil
+        }
+        return ClipboardDropBarShortcut(keyCode: event.keyCode, modifierMask: mask, keyLabel: label)
+    }
+
+    static func keyLabel(for keyCode: UInt16, fallbackCharacters: String?) -> String? {
+        let fixedMap: [UInt16: String] = [
+            0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V",
+            11: "B", 12: "Q", 13: "W", 14: "E", 15: "R", 16: "Y", 17: "T",
+            18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9", 26: "7",
+            27: "-", 28: "8", 29: "0", 30: "]", 31: "O", 32: "U", 33: "[", 34: "I", 35: "P",
+            37: "L", 38: "J", 39: "'", 40: "K", 41: ";", 42: "\\", 43: ",", 44: "/", 45: "N",
+            46: "M", 47: ".", 48: "⇥", 49: "Space", 50: "`",
+            122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
+            98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12"
+        ]
+        if let mapped = fixedMap[keyCode] {
+            return mapped
+        }
+        if let ch = fallbackCharacters?.trimmingCharacters(in: .whitespacesAndNewlines),
+           ch.count == 1 {
+            return ch.uppercased()
+        }
+        return nil
     }
 }
 

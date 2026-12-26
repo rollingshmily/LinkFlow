@@ -315,19 +315,75 @@ public struct TrackingCleanConfig: Codable, Hashable {
     ]
 }
 
+public enum ClipboardDropBarTriggerMode: String, Codable, CaseIterable, Identifiable {
+    case always = "always"
+    case doubleHotkey = "doubleHotkey"
+    case disabled = "disabled"
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .always: return "始终弹出"
+        case .doubleHotkey: return "双击快捷键"
+        case .disabled: return "关闭"
+        }
+    }
+}
+
+public struct ClipboardDropBarShortcut: Codable, Hashable {
+    public var keyCode: UInt16
+    /// 位掩码：1 = Command(⌘), 2 = Option(⌥), 4 = Control(⌃), 8 = Shift(⇧)
+    public var modifierMask: UInt
+    public var keyLabel: String
+
+    public init(keyCode: UInt16, modifierMask: UInt, keyLabel: String) {
+        self.keyCode = keyCode
+        self.modifierMask = modifierMask
+        self.keyLabel = keyLabel
+    }
+
+    public static let defaultCommandC = ClipboardDropBarShortcut(keyCode: 8, modifierMask: 1, keyLabel: "C")
+
+    public var isDefaultCommandC: Bool {
+        keyCode == 8 && modifierMask == 1
+    }
+
+    public var displayString: String {
+        var result = ""
+        if (modifierMask & 4) != 0 { result += "⌃" }
+        if (modifierMask & 2) != 0 { result += "⌥" }
+        if (modifierMask & 8) != 0 { result += "⇧" }
+        if (modifierMask & 1) != 0 { result += "⌘" }
+        result += keyLabel
+        return result
+    }
+}
+
 public struct LongPressMagnetConfig: Codable, Hashable {
     public var isEnabled: Bool
     public var holdDuration: Double
+    public var triggerOnTextSelection: Bool
     public var excludedBundleIds: [String]
 
     public init(
         isEnabled: Bool = true,
         holdDuration: Double = 0.45,
+        triggerOnTextSelection: Bool = false,
         excludedBundleIds: [String] = LongPressMagnetConfig.defaultExcludedBundleIds
     ) {
         self.isEnabled = isEnabled
         self.holdDuration = holdDuration
+        self.triggerOnTextSelection = triggerOnTextSelection
         self.excludedBundleIds = excludedBundleIds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.holdDuration = try c.decodeIfPresent(Double.self, forKey: .holdDuration) ?? 0.45
+        self.triggerOnTextSelection = try c.decodeIfPresent(Bool.self, forKey: .triggerOnTextSelection) ?? false
+        self.excludedBundleIds = try c.decodeIfPresent([String].self, forKey: .excludedBundleIds) ?? LongPressMagnetConfig.defaultExcludedBundleIds
     }
 
     public static let defaultExcludedBundleIds: [String] = [
@@ -356,6 +412,8 @@ public struct AppConfig: Codable, Hashable {
     public var browserOrderBundleIds: [String]
     public var trackingClean: TrackingCleanConfig
     public var longPressMagnet: LongPressMagnetConfig
+    public var clipboardDropBarMode: ClipboardDropBarTriggerMode
+    public var clipboardDropBarShortcut: ClipboardDropBarShortcut
     public var showMenuBarNotifications: Bool
     public var maxHistoryCount: Int
 
@@ -371,6 +429,8 @@ public struct AppConfig: Codable, Hashable {
         browserOrderBundleIds: [String] = [],
         trackingClean: TrackingCleanConfig = TrackingCleanConfig(),
         longPressMagnet: LongPressMagnetConfig = LongPressMagnetConfig(),
+        clipboardDropBarMode: ClipboardDropBarTriggerMode = .always,
+        clipboardDropBarShortcut: ClipboardDropBarShortcut = .defaultCommandC,
         showMenuBarNotifications: Bool = false,
         maxHistoryCount: Int = 200
     ) {
@@ -385,6 +445,8 @@ public struct AppConfig: Codable, Hashable {
         self.browserOrderBundleIds = browserOrderBundleIds
         self.trackingClean = trackingClean
         self.longPressMagnet = longPressMagnet
+        self.clipboardDropBarMode = clipboardDropBarMode
+        self.clipboardDropBarShortcut = clipboardDropBarShortcut
         self.showMenuBarNotifications = showMenuBarNotifications
         self.maxHistoryCount = maxHistoryCount
     }
@@ -403,6 +465,8 @@ public struct AppConfig: Codable, Hashable {
         self.browserOrderBundleIds = try c.decodeIfPresent([String].self, forKey: .browserOrderBundleIds) ?? []
         self.trackingClean = try c.decodeIfPresent(TrackingCleanConfig.self, forKey: .trackingClean) ?? TrackingCleanConfig()
         self.longPressMagnet = try c.decodeIfPresent(LongPressMagnetConfig.self, forKey: .longPressMagnet) ?? LongPressMagnetConfig()
+        self.clipboardDropBarMode = try c.decodeIfPresent(ClipboardDropBarTriggerMode.self, forKey: .clipboardDropBarMode) ?? .always
+        self.clipboardDropBarShortcut = try c.decodeIfPresent(ClipboardDropBarShortcut.self, forKey: .clipboardDropBarShortcut) ?? .defaultCommandC
         self.showMenuBarNotifications = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarNotifications) ?? false
         self.maxHistoryCount = try c.decodeIfPresent(Int.self, forKey: .maxHistoryCount) ?? 200
     }

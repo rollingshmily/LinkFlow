@@ -243,14 +243,20 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func syncClipboardMonitorState() {
+        clipboardMonitor.isPausedForShortcutRecording = appState.isRecordingClipboardShortcut
         if appState.config.isPaused {
             clipboardMonitor.setMode(.disabled)
             clipboardDropBarController.dismissImmediately()
-        } else if appState.config.alwaysAskWithHUD {
-            clipboardMonitor.setMode(.alwaysOnCopy)
-        } else {
-            // 自动模式：单次 ⌘C 静默不打扰；快速连按两下 ⌘C 自动唤出多链接灵动浮条
-            clipboardMonitor.setMode(.doubleCopyOnly)
+            return
+        }
+        switch appState.config.clipboardDropBarMode {
+        case .always:
+            clipboardMonitor.setMode(.always)
+        case .doubleHotkey:
+            clipboardMonitor.setMode(.doubleHotkey(appState.config.clipboardDropBarShortcut))
+        case .disabled:
+            clipboardMonitor.setMode(.disabled)
+            clipboardDropBarController.dismissImmediately()
         }
     }
 

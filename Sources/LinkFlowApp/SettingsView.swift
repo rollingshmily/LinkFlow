@@ -111,17 +111,6 @@ struct SettingsView: View {
                             set: { appState.toggleLaunchAtLogin($0) }
                         ))
 
-                        Toggle("暂时暂停分流（全部链接直接走默认兜底浏览器）", isOn: Binding(
-                            get: { appState.config.isPaused },
-                            set: { paused in
-                                if paused {
-                                    appState.pauseRouting(durationMinutes: nil)
-                                } else {
-                                    appState.resumeRouting()
-                                }
-                            }
-                        ))
-
                         Toggle("每次点击外部链接都弹出 HUD 选择器（询问模式）", isOn: Binding(
                             get: { appState.config.alwaysAskWithHUD },
                             set: { enabled in
@@ -159,26 +148,140 @@ struct SettingsView: View {
                             .labelsHidden()
                             .frame(width: 170)
                         }
+
+                        Divider().opacity(0.4)
+
+                        // 复制链接顶部灵动浮条开关（始终弹出 / 双击自定义快捷键 / 关闭）
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("复制链接时弹出顶部灵动浮条")
+                                        .font(.system(size: 13))
+                                    Text("检测到剪贴板含网址时，在菜单栏下方滑落多链接浏览器浮条（全局接管与询问模式均生效）")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Picker("", selection: Binding(
+                                    get: { appState.config.clipboardDropBarMode },
+                                    set: { mode in
+                                        appState.stopRecordingClipboardShortcut()
+                                        appState.config.clipboardDropBarMode = mode
+                                        appState.saveConfig()
+                                    }
+                                )) {
+                                    ForEach(ClipboardDropBarTriggerMode.allCases) { mode in
+                                        Text(mode.displayTitle).tag(mode)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: 240)
+                            }
+
+                            if appState.config.clipboardDropBarMode == .doubleHotkey {
+                                HStack(spacing: 10) {
+                                    Text("触发方式：快速连按两下")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.secondary)
+
+                                    Button {
+                                        if appState.isRecordingClipboardShortcut {
+                                            appState.stopRecordingClipboardShortcut()
+                                        } else {
+                                            appState.beginRecordingClipboardShortcut()
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: appState.isRecordingClipboardShortcut ? "record.circle" : "keyboard")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundColor(appState.isRecordingClipboardShortcut ? .accentColor : .secondary)
+                                            Text(
+                                                appState.isRecordingClipboardShortcut
+                                                    ? "请按下组合键…（Esc 取消）"
+                                                    : appState.config.clipboardDropBarShortcut.displayString
+                                            )
+                                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(
+                                                    appState.isRecordingClipboardShortcut
+                                                        ? Color.accentColor.opacity(0.16)
+                                                        : Color.primary.opacity(0.07)
+                                                )
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .stroke(
+                                                    appState.isRecordingClipboardShortcut
+                                                        ? Color.accentColor
+                                                        : Color.primary.opacity(0.14),
+                                                    lineWidth: appState.isRecordingClipboardShortcut ? 1.4 : 0.8
+                                                )
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("点击后按下任意带 ⌘ / ⌥ / ⌃ 的组合键即可自定义")
+
+                                    if !appState.config.clipboardDropBarShortcut.isDefaultCommandC {
+                                        Button("恢复 ⌘C") {
+                                            appState.stopRecordingClipboardShortcut()
+                                            appState.config.clipboardDropBarShortcut = .defaultCommandC
+                                            appState.saveConfig()
+                                        }
+                                        .controlSize(.small)
+                                    }
+
+                                    Spacer()
+
+                                    if !appState.config.clipboardDropBarShortcut.isDefaultCommandC && !appState.isAccessibilityTrusted {
+                                        Text("自定义非 ⌘C 快捷键需开启下方辅助功能权限")
+                                            .font(.caption2)
+                                            .foregroundColor(.orange)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                // 4. 长按鼠标左键吸附纯文本链接
-                settingsCard(title: "长按左键吸附纯文本链接", icon: "link.circle") {
+                // 4. 纯文本链接智能吸附（长按左键 & 可选划词触发）
+                settingsCard(title: "纯文本链接智能吸附", icon: "link.circle") {
                     VStack(alignment: .leading, spacing: 12) {
-                        Toggle("启用「长按鼠标左键」自动吸附附近未高亮链接", isOn: Binding(
-                            get: { appState.config.longPressMagnet.isEnabled },
-                            set: { enabled in
-                                appState.config.longPressMagnet.isEnabled = enabled
-                                appState.saveConfig()
-                                if enabled && !AccessibilityPermissionHelper.isTrusted {
-                                    AccessibilityPermissionHelper.requestAuthorizationAndOpenSettings()
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle("长按鼠标左键原地吸附附近未高亮链接", isOn: Binding(
+                                get: { appState.config.longPressMagnet.isEnabled },
+                                set: { enabled in
+                                    appState.config.longPressMagnet.isEnabled = enabled
+                                    appState.saveConfig()
+                                    if enabled && !AccessibilityPermissionHelper.isTrusted {
+                                        AccessibilityPermissionHelper.requestAuthorizationAndOpenSettings()
+                                    }
                                 }
-                            }
-                        ))
+                            ))
+                            Text("原地按住不动即可吸附光标附近链接（支持跨行、粘连双链与同行多链接），可顺势滑到浏览器图标松手秒开；拖选时自动退让，不与 OpenClip / PopClip 冲突。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
 
-                        Text("原地按住左键不动即可吸附光标附近链接（支持裸域名与同行多链接切换），可顺势滑到浏览器图标松手秒开；拖选文字或附近无链接时 100% 静默。另在自动模式下快速连按两下 ⌘C 也可零权限唤出顶部多链接浮条。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle("划词选中网址后自动弹出浮条（未装 OpenClip / PopClip 时推荐）", isOn: Binding(
+                                get: { appState.config.longPressMagnet.triggerOnTextSelection },
+                                set: { enabled in
+                                    appState.config.longPressMagnet.triggerOnTextSelection = enabled
+                                    appState.saveConfig()
+                                    if enabled && !AccessibilityPermissionHelper.isTrusted {
+                                        AccessibilityPermissionHelper.requestAuthorizationAndOpenSettings()
+                                    }
+                                }
+                            ))
+                            Text("拖选或双击/三击选中含网址的纯文本后松手即弹，纯只读无障碍读取绝不覆盖剪贴板；选中普通文字或浏览器地址栏时 100% 静默。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
 
                         // 辅助功能权限状态条
                         HStack(spacing: 10) {
@@ -188,7 +291,7 @@ struct SettingsView: View {
                             Text(
                                 appState.isAccessibilityTrusted
                                     ? "辅助功能权限已就绪（纯只读查询，不拦截鼠标事件）"
-                                    : "需要「辅助功能」权限读取光标下链接（若更新后未生效，重拨开关即可）"
+                                    : "需要「辅助功能」权限读取光标下或选中链接（若更新后未生效，重拨开关即可）"
                             )
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(appState.isAccessibilityTrusted ? .primary.opacity(0.85) : .orange)
@@ -236,8 +339,10 @@ struct SettingsView: View {
                                 .labelsHidden()
                                 .frame(width: 250)
                             }
+                        }
 
-                            // 排除应用名单
+                        if appState.config.longPressMagnet.isEnabled || appState.config.longPressMagnet.triggerOnTextSelection {
+                            // 排除应用名单（对长按与划词共同生效）
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     Text("排除应用名单（在这些应用中自动静默不触发）")
@@ -415,6 +520,9 @@ struct SettingsView: View {
             .padding(.horizontal, 20)
             .padding(.top, 6)
             .padding(.bottom, 20)
+        }
+        .onDisappear {
+            appState.stopRecordingClipboardShortcut()
         }
     }
 

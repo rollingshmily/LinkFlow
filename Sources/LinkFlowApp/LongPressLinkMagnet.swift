@@ -22,7 +22,7 @@ enum AccessibilityPermissionHelper {
     }
 }
 
-// MARK: - 无障碍附近链接空间吸附器
+// MARK: - 无障碍附近链接空间吸附 & 划词提取器
 
 struct MagnetExtractResult {
     let urls: [URL]
@@ -54,7 +54,23 @@ enum AXLinkMagnetExtractor {
         "AXColorWell"
     ]
 
-    /// 根据 AppKit 屏幕坐标（左下角原点）读取光标下及同行的附近链接，并按空间距离排序
+    /// 常见主流浏览器 Bundle ID（划词模式跳过其地址栏，避免选中当前网址时多余弹窗）
+    private static let browserBundleIds: Set<String> = [
+        "com.apple.Safari",
+        "com.apple.SafariTechnologyPreview",
+        "com.google.Chrome",
+        "com.google.Chrome.canary",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "company.thebrowser.Browser", // Arc
+        "org.mozilla.firefox",
+        "app.zen-browser.zen",
+        "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera",
+        "com.quark.desktop"
+    ]
+
+    /// 根据 AppKit 屏幕坐标（左下角原点）读取光标下及同行/兄弟节点的附近链接，并按空间距离排序
     static func extractLinksNear(
         cocoaPoint: NSPoint,
         excludedBundleIds: [String]
@@ -71,38 +87,20 @@ enum AXLinkMagnetExtractor {
         }
         AXUIElementSetMessagingTimeout(element, 0.25)
 
-        // 获取目标应用信息 & 检查是否命中排除名单
-        var pid: pid_t = 0
-        AXUIElementGetPid(element, &pid)
-        guard pid > 0, pid != getpid() else { return nil }
-
-        let runningApp = NSRunningApplication(processIdentifier: pid)
-        let bundleId = runningApp?.bundleIdentifier
-        if let bundleId {
-            let excluded = excludedBundleIds.contains { $0.caseInsensitiveCompare(bundleId) == .orderedSame }
-            if excluded {
-                return nil
-            }
+        guard let sourceApp = resolveAllowedSourceApp(for: element, excludedBundleIds: excludedBundleIds, method: "long-press-magnet") else {
+            return nil
         }
 
-        let appName = runningApp?.localizedName ?? "外部应用"
-        let sourceApp = SourceAppInfo(
-            bundleId: bundleId,
-            name: appName,
-            appPath: runningApp?.bundleURL?.path,
-            pid: pid,
-            processNames: [appName],
-            resolutionMethod: "long-press-magnet"
-        )
-
         // 若是 Chromium / Electron 应用且初次未开启手动无障碍树，尝试安全唤醒一次后重新命中子元素
-        if !manualAXEnabledPIDs.contains(pid), shouldEnableManualAX(for: element) {
+        if let pid = sourceApp.pid, !manualAXEnabledPIDs.contains(pid), shouldEnableManualAX(for: element) {
             let appElement = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appElement, 0.25)
             AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
             manualAXEnabledPIDs.insert(pid)
             var refreshed: AXUIElement?
             if AXUIElementCopyElementAtPosition(systemWide, Float(axPoint.x), Float(axPoint.y), &refreshed) == .success,
                let refreshed {
+                AXUIElementSetMessagingTimeout(refreshed, 0.25)
                 element = refreshed
             }
         }
@@ -122,11 +120,17 @@ enum AXLinkMagnetExtractor {
             scoredCandidates.append((parentURL, 0.0))
         }
 
-        // 2. 高精度文本位置吸附（备忘录、Safari、邮件、预览 PDF、原生文本框）
+        // 2. 高精度文本位置吸附（备忘录、Safari、邮件、预览 PDF、原生文本框，支持跨行链接必中）
         let preciseResults = extractUsingTextRange(startingAt: element, axPoint: axPoint)
         scoredCandidates.append(contentsOf: preciseResults)
 
-        // 3. 若高精度路径未命中，优雅降级读取小块文本控件 / 消息气泡的 AXValue / AXTitle / AXDescription
+        // 3. 相邻兄弟节点空间吸附（解决按在「驱动软件地址：」等前导文本上时，跨节点吸出紧邻右侧的链接）
+        if scoredCandidates.isEmpty {
+            let siblingResults = extractFromSiblingElements(startingAt: element, axPoint: axPoint)
+            scoredCandidates.append(contentsOf: siblingResults)
+        }
+
+        // 4. 优雅降级读取小块文本控件 / 消息气泡的 AXValue / AXTitle / AXDescription
         if scoredCandidates.isEmpty {
             let fallbackURLs = extractUsingFallbackTextBlock(startingAt: element)
             for (idx, u) in fallbackURLs.enumerated() {
@@ -134,18 +138,125 @@ enum AXLinkMagnetExtractor {
             }
         }
 
-        // 按距离升序排序并保序去重
-        scoredCandidates.sort { $0.distance < $1.distance }
+        return finalizeResult(scoredCandidates: scoredCandidates, sourceApp: sourceApp)
+    }
+
+    /// 纯只读无障碍读取当前划词选中的文本并提取网址（绝不模拟 ⌘C、绝不污染系统剪贴板）
+    static func extractLinksFromCurrentSelection(
+        nearCocoaPoint cocoaPoint: NSPoint,
+        excludedBundleIds: [String]
+    ) -> MagnetExtractResult? {
+        guard AXIsProcessTrusted() else { return nil }
+
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.25)
+
+        // 优先从当前焦点元素读取 AXSelectedText
+        var focusedRef: CFTypeRef?
+        var candidateElements: [AXUIElement] = []
+        if AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+           let ref = focusedRef,
+           CFGetTypeID(ref) == AXUIElementGetTypeID() {
+            let focused = (ref as! AXUIElement)
+            AXUIElementSetMessagingTimeout(focused, 0.25)
+            candidateElements.append(focused)
+        }
+
+        // 兜底：若焦点元素无选区，也尝试读取松手位置下的元素
+        let axPoint = cocoaToAXPoint(cocoaPoint)
+        var hitRef: AXUIElement?
+        if AXUIElementCopyElementAtPosition(systemWide, Float(axPoint.x), Float(axPoint.y), &hitRef) == .success,
+           let hit = hitRef {
+            AXUIElementSetMessagingTimeout(hit, 0.25)
+            candidateElements.append(hit)
+        }
+
+        for el in candidateElements {
+            guard let sourceApp = resolveAllowedSourceApp(for: el, excludedBundleIds: excludedBundleIds, method: "selection-magnet") else {
+                continue
+            }
+
+            // 跳过密码框与浏览器地址栏，避免无关打扰
+            let role = stringAttribute(el, kAXRoleAttribute) ?? ""
+            if role == "AXSecureTextField" { continue }
+            if isLikelyBrowserAddressBar(element: el, role: role, bundleId: sourceApp.bundleId) {
+                continue
+            }
+
+            if let selectedText = stringAttribute(el, kAXSelectedTextAttribute)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !selectedText.isEmpty,
+               selectedText.count <= 4000 {
+                let urls = ClipboardURLParser.extractAllWebURLs(from: selectedText, limit: 8)
+                if !urls.isEmpty {
+                    return MagnetExtractResult(urls: urls, sourceApp: sourceApp)
+                }
+            }
+        }
+
+        return nil
+    }
+
+    // MARK: - Source App & Guard Checks
+
+    private static func resolveAllowedSourceApp(
+        for element: AXUIElement,
+        excludedBundleIds: [String],
+        method: String
+    ) -> SourceAppInfo? {
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        guard pid > 0, pid != getpid() else { return nil }
+
+        let runningApp = NSRunningApplication(processIdentifier: pid)
+        let bundleId = runningApp?.bundleIdentifier
+        if let bundleId {
+            let excluded = excludedBundleIds.contains { $0.caseInsensitiveCompare(bundleId) == .orderedSame }
+            if excluded {
+                return nil
+            }
+        }
+
+        let appName = runningApp?.localizedName ?? "外部应用"
+        return SourceAppInfo(
+            bundleId: bundleId,
+            name: appName,
+            appPath: runningApp?.bundleURL?.path,
+            pid: pid,
+            processNames: [appName],
+            resolutionMethod: method
+        )
+    }
+
+    private static func isLikelyBrowserAddressBar(element: AXUIElement, role: String, bundleId: String?) -> Bool {
+        guard let bundleId, browserBundleIds.contains(bundleId) else { return false }
+        guard role == "AXTextField" || role == "AXComboBox" else { return false }
+        let subrole = (stringAttribute(element, kAXSubroleAttribute) ?? "").lowercased()
+        if subrole == "axsearchfield" { return true }
+        let desc = [
+            stringAttribute(element, kAXDescriptionAttribute),
+            stringAttribute(element, kAXRoleDescriptionAttribute),
+            stringAttribute(element, kAXIdentifierAttribute)
+        ].compactMap { $0?.lowercased() }.joined(separator: " ")
+
+        let keywords = ["address", "location", "url", "omnibox", "地址", "网址", "搜索"]
+        return keywords.contains { desc.contains($0) }
+    }
+
+    private static func finalizeResult(
+        scoredCandidates: [(url: URL, distance: Double)],
+        sourceApp: SourceAppInfo
+    ) -> MagnetExtractResult? {
+        let sorted = scoredCandidates.sorted { $0.distance < $1.distance }
         var seen = Set<String>()
         var finalURLs: [URL] = []
-        for item in scoredCandidates {
+        for item in sorted {
             let key = item.url.absoluteString
             if seen.insert(key).inserted {
                 finalURLs.append(item.url)
                 if finalURLs.count >= 8 { break }
             }
         }
-
         guard !finalURLs.isEmpty else { return nil }
         return MagnetExtractResult(urls: finalURLs, sourceApp: sourceApp)
     }
@@ -214,33 +325,91 @@ enum AXLinkMagnetExtractor {
             let absRange = NSRange(location: sliceStart + match.range.location, length: match.range.length)
             let isOnSameLine = absRange.location < lineEnd && (absRange.location + absRange.length) > lineStart
 
-            if let bounds = boundsForRange(element: element, range: absRange) {
+            // 如果光标字符直接落在该网址区间内（含跨行折断的网址），无条件距离 0.0 必中！
+            if safeIndex >= absRange.location && safeIndex <= absRange.location + absRange.length {
+                scored.append((match.url, 0.0))
+                continue
+            }
+
+            if let bounds = boundsForRange(element: element, range: absRange),
+               bounds.width > 1, bounds.height > 1,
+               !(bounds.origin.x == 0 && bounds.origin.y == 0) {
                 let dx = max(bounds.minX - axPoint.x, 0, axPoint.x - bounds.maxX)
                 let dy = max(bounds.minY - axPoint.y, 0, axPoint.y - bounds.maxY)
 
-                // 允许同一行内较宽范围吸附，以及上下误差约 1~2 行（dy <= 52pt）
-                guard dy <= 52, dx <= 380 else { continue }
-                let weighted = hypot(dx, dy * 2.6)
-                scored.append((match.url, weighted))
-            } else {
-                // 控件不支持 AXBoundsForRange 时按字符距离评估
-                let charDist: Int
-                if safeIndex < absRange.location {
-                    charDist = absRange.location - safeIndex
-                } else if safeIndex > absRange.location + absRange.length {
-                    charDist = safeIndex - (absRange.location + absRange.length)
-                } else {
-                    charDist = 0
+                if dy <= 64 && dx <= 420 {
+                    let weighted = hypot(dx, dy * 2.4)
+                    scored.append((match.url, weighted))
+                    continue
                 }
+            }
 
-                if isOnSameLine && charDist <= 260 {
-                    scored.append((match.url, Double(charDist) * 0.8))
-                } else if !isOnSameLine && charDist <= 120 {
-                    scored.append((match.url, Double(charDist) * 2.2 + 80.0))
-                }
+            // 控件不支持 AXBoundsForRange 或折行矩形有偏移时，按字符距离优雅评估
+            let charDist: Int
+            if safeIndex < absRange.location {
+                charDist = absRange.location - safeIndex
+            } else if safeIndex > absRange.location + absRange.length {
+                charDist = safeIndex - (absRange.location + absRange.length)
+            } else {
+                charDist = 0
+            }
+
+            if isOnSameLine && charDist <= 300 {
+                scored.append((match.url, Double(charDist) * 0.8 + 10.0))
+            } else if !isOnSameLine && charDist <= 140 {
+                scored.append((match.url, Double(charDist) * 2.2 + 90.0))
             }
         }
 
+        return scored
+    }
+
+    // MARK: - Sibling Node Spatial Adsorption (Label + Adjacent Link/Text)
+
+    private static func extractFromSiblingElements(
+        startingAt element: AXUIElement,
+        axPoint: CGPoint
+    ) -> [(url: URL, distance: Double)] {
+        guard let parent = parentElement(of: element) else { return [] }
+        let parentRole = stringAttribute(parent, kAXRoleAttribute) ?? ""
+        if parentRole == "AXWindow" || parentRole == "AXApplication" || parentRole == "AXScrollArea" {
+            return []
+        }
+
+        let children = childrenElements(of: parent, limit: 18)
+        guard !children.isEmpty else { return [] }
+
+        var scored: [(url: URL, distance: Double)] = []
+        for child in children {
+            AXUIElementSetMessagingTimeout(child, 0.15)
+            let frame = frameAttribute(child)
+            var dist: Double = 40.0
+            if let frame, frame.width > 0, frame.height > 0 {
+                let dx = max(frame.minX - axPoint.x, 0, axPoint.x - frame.maxX)
+                let dy = max(frame.minY - axPoint.y, 0, axPoint.y - frame.maxY)
+                guard dy <= 52, dx <= 380 else { continue }
+                dist = hypot(dx, dy * 2.5)
+            }
+
+            if let axURL = extractAXURL(from: child) {
+                scored.append((axURL, dist))
+                continue
+            }
+
+            let texts = [
+                stringAttribute(child, kAXValueAttribute),
+                stringAttribute(child, kAXTitleAttribute),
+                stringAttribute(child, kAXDescriptionAttribute)
+            ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && $0.count <= 1200 }
+
+            for text in texts {
+                let urls = ClipboardURLParser.extractAllWebURLs(from: text, limit: 4)
+                for (i, u) in urls.enumerated() {
+                    scored.append((u, dist + Double(i) * 2.0))
+                }
+            }
+        }
         return scored
     }
 
@@ -255,7 +424,6 @@ enum AXLinkMagnetExtractor {
                 break
             }
 
-            // 巨型无坐标容器（例如整个网页 AXWebArea 且高度 > 460pt）只在文字很短时才提取，防长按空白处误吸无关链接
             let elemSize = sizeAttribute(el)
             let isHugeContainer = (role == "AXWebArea" || (elemSize?.height ?? 0) > 460)
 
@@ -309,6 +477,16 @@ enum AXLinkMagnetExtractor {
         return (ref as! AXUIElement)
     }
 
+    private static func childrenElements(of element: AXUIElement, limit: Int) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success,
+              let array = value as? [AXUIElement]
+        else {
+            return []
+        }
+        return Array(array.prefix(limit))
+    }
+
     private static func stringAttribute(_ element: AXUIElement, _ attribute: String) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
@@ -317,6 +495,19 @@ enum AXLinkMagnetExtractor {
             return nil
         }
         return str
+    }
+
+    private static func positionAttribute(_ element: AXUIElement) -> CGPoint? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &value) == .success,
+              let ref = value,
+              CFGetTypeID(ref) == AXValueGetTypeID()
+        else {
+            return nil
+        }
+        let axVal = ref as! AXValue
+        var pt = CGPoint.zero
+        return AXValueGetValue(axVal, .cgPoint, &pt) ? pt : nil
     }
 
     private static func sizeAttribute(_ element: AXUIElement) -> CGSize? {
@@ -330,6 +521,13 @@ enum AXLinkMagnetExtractor {
         let axVal = ref as! AXValue
         var size = CGSize.zero
         return AXValueGetValue(axVal, .cgSize, &size) ? size : nil
+    }
+
+    private static func frameAttribute(_ element: AXUIElement) -> CGRect? {
+        guard let origin = positionAttribute(element), let size = sizeAttribute(element) else {
+            return nil
+        }
+        return CGRect(origin: origin, size: size)
     }
 
     private static func extractAXURL(from element: AXUIElement) -> URL? {
@@ -427,7 +625,7 @@ struct MagnetHitRectPreferenceKey: PreferenceKey {
     }
 }
 
-// MARK: - 长按鼠标左键被动监听管理器
+// MARK: - 长按吸附 & 划词选中被动监听管理器
 
 @MainActor
 final class LongPressLinkMagnetManager {
@@ -437,13 +635,22 @@ final class LongPressLinkMagnetManager {
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var holdTimer: Timer?
+    private var selectionCheckTimer: Timer?
 
     private var isMonitoring: Bool = false
-    private var isPressActive: Bool = false
+    private var isHoldTimerActive: Bool = false
+    private var didStartExternalPress: Bool = false
     private var pressStartPoint: NSPoint = .zero
+    private var pressClickCount: Int = 1
+    private var maxDragDistanceDuringPress: CGFloat = 0
     private var didTriggerPanelForCurrentPress: Bool = false
 
-    private let maxDriftDistance: CGFloat = 4.5
+    private var lastSelectionSignature: String?
+    private var lastSelectionDate: Date = .distantPast
+
+    /// 放宽至 10pt：彻底容忍手指按压微抖，同时与真正拖选文字（通常 > 25pt）清晰分界
+    private let maxHoldDriftDistance: CGFloat = 10.0
+    private let minSelectionDragDistance: CGFloat = 12.0
 
     var onActionSucceeded: (() -> Void)?
 
@@ -452,7 +659,8 @@ final class LongPressLinkMagnetManager {
     }
 
     func syncEnabledState() {
-        let shouldRun = appState.config.longPressMagnet.isEnabled && !appState.config.isPaused
+        let cfg = appState.config.longPressMagnet
+        let shouldRun = (cfg.isEnabled || cfg.triggerOnTextSelection) && !appState.config.isPaused
         if shouldRun {
             startMonitoringIfNeeded()
         } else {
@@ -490,6 +698,7 @@ final class LongPressLinkMagnetManager {
 
     private func stopMonitoring() {
         cancelPendingHold()
+        cancelPendingSelectionCheck()
         if let globalMonitor {
             NSEvent.removeMonitor(globalMonitor)
             self.globalMonitor = nil
@@ -499,7 +708,7 @@ final class LongPressLinkMagnetManager {
             self.localMonitor = nil
         }
         isMonitoring = false
-        isPressActive = false
+        didStartExternalPress = false
         didTriggerPanelForCurrentPress = false
     }
 
@@ -513,11 +722,15 @@ final class LongPressLinkMagnetManager {
             handleMouseUp()
         case .rightMouseDown, .scrollWheel:
             cancelPendingHold()
+            cancelPendingSelectionCheck()
+            didStartExternalPress = false
             if panelController.isShown && !panelController.containsScreenPoint(NSEvent.mouseLocation) {
                 panelController.dismissAnimated()
             }
         case .keyDown:
             cancelPendingHold()
+            cancelPendingSelectionCheck()
+            didStartExternalPress = false
             if event.keyCode == 53 && panelController.isShown {
                 panelController.dismissAnimated()
             }
@@ -528,6 +741,11 @@ final class LongPressLinkMagnetManager {
 
     private func handleMouseDown(_ event: NSEvent, isLocal: Bool) {
         cancelPendingHold()
+        cancelPendingSelectionCheck()
+        didStartExternalPress = false
+        maxDragDistanceDuringPress = 0
+        didTriggerPanelForCurrentPress = false
+
         let mouseLoc = NSEvent.mouseLocation
 
         // 若浮条已显示且点在浮条外，关闭浮条
@@ -538,14 +756,13 @@ final class LongPressLinkMagnetManager {
             panelController.dismissAnimated()
         }
 
-        // 不在 LinkFlow 自己窗口里触发新一轮长按，也不干扰双击选词/组合键点击
         guard !isLocal else { return }
-        guard event.clickCount == 1 else { return }
 
         let relevantModifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         guard relevantModifiers.isEmpty else { return }
 
-        guard appState.config.longPressMagnet.isEnabled,
+        let cfg = appState.config.longPressMagnet
+        guard (cfg.isEnabled || cfg.triggerOnTextSelection),
               !appState.config.isPaused,
               AccessibilityPermissionHelper.isTrusted
         else {
@@ -559,18 +776,22 @@ final class LongPressLinkMagnetManager {
             }
         }
 
-        isPressActive = true
-        didTriggerPanelForCurrentPress = false
+        didStartExternalPress = true
         pressStartPoint = mouseLoc
+        pressClickCount = max(1, event.clickCount)
 
-        let duration = max(0.25, min(1.0, appState.config.longPressMagnet.holdDuration))
-        let t = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                self?.fireHoldTrigger()
+        // 仅在启用了「长按左键吸附」且为单击起点时启动长按计时
+        if cfg.isEnabled && pressClickCount == 1 {
+            isHoldTimerActive = true
+            let duration = max(0.25, min(1.0, cfg.holdDuration))
+            let t = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    self?.fireHoldTrigger()
+                }
             }
+            RunLoop.main.add(t, forMode: .common)
+            holdTimer = t
         }
-        RunLoop.main.add(t, forMode: .common)
-        holdTimer = t
     }
 
     private func handleMouseDragged() {
@@ -579,72 +800,136 @@ final class LongPressLinkMagnetManager {
         if didTriggerPanelForCurrentPress && panelController.isShown {
             // 「按住滑选」实时高亮目标图标
             panelController.updateDragHover(at: mouseLoc)
-            // 兜底：若系统未派发 mouseUp 但左键实际已松开
             if (NSEvent.pressedMouseButtons & 1) == 0 {
                 handleMouseUp()
             }
             return
         }
 
-        guard isPressActive else { return }
+        guard didStartExternalPress else { return }
         let dist = hypot(mouseLoc.x - pressStartPoint.x, mouseLoc.y - pressStartPoint.y)
-        if dist > maxDriftDistance {
-            // 鼠标移动超过阈值，立刻判定为拖选文字/拖拽窗口，100% 放弃不介入
+        maxDragDistanceDuringPress = max(maxDragDistanceDuringPress, dist)
+
+        if isHoldTimerActive && dist > maxHoldDriftDistance {
+            // 位移超过防抖容差，立即取消长按计时，避免干扰拖选（若用户开启了划词模式，会在松手时接力）
             cancelPendingHold()
         }
     }
 
     private func handleMouseUp() {
-        let wasTriggered = didTriggerPanelForCurrentPress
-        cancelPendingHold()
+        let wasHoldTriggered = didTriggerPanelForCurrentPress
+        let wasExternal = didStartExternalPress
+        let clickCount = pressClickCount
+        let maxDrag = maxDragDistanceDuringPress
+        let releasePoint = NSEvent.mouseLocation
 
-        guard wasTriggered, panelController.isShown else { return }
-        let mouseLoc = NSEvent.mouseLocation
-        // 若松手时正好滑在浮条的浏览器图标或动作上 → 立刻执行并收起！
-        // 若原地松手（在原文字位置）→ 保留浮条 6 秒供从容点击/切多链接/右键选账号
-        panelController.finishDragRelease(at: mouseLoc, anchorPoint: pressStartPoint)
+        cancelPendingHold()
+        didStartExternalPress = false
+        didTriggerPanelForCurrentPress = false
+
+        if wasHoldTriggered && panelController.isShown {
+            panelController.finishDragRelease(at: releasePoint, anchorPoint: pressStartPoint)
+            return
+        }
+
+        // 可选划词模式：拖选位移 >= 12pt 或双击/三击选词松手后，纯只读检测选区是否含网址
+        guard wasExternal,
+              appState.config.longPressMagnet.triggerOnTextSelection,
+              !appState.config.isPaused,
+              AccessibilityPermissionHelper.isTrusted,
+              (maxDrag >= minSelectionDragDistance || clickCount >= 2)
+        else {
+            return
+        }
+
+        scheduleSelectionExtraction(at: releasePoint)
+    }
+
+    private func scheduleSelectionExtraction(at releasePoint: NSPoint) {
+        cancelPendingSelectionCheck()
+        let t = Timer.scheduledTimer(withTimeInterval: 0.09, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.fireSelectionTrigger(at: releasePoint)
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        selectionCheckTimer = t
+    }
+
+    private func fireSelectionTrigger(at releasePoint: NSPoint) {
+        selectionCheckTimer = nil
+        guard appState.config.longPressMagnet.triggerOnTextSelection,
+              !appState.config.isPaused,
+              !panelController.isShown
+        else {
+            return
+        }
+
+        guard let extracted = AXLinkMagnetExtractor.extractLinksFromCurrentSelection(
+            nearCocoaPoint: releasePoint,
+            excludedBundleIds: appState.config.longPressMagnet.excludedBundleIds
+        ) else {
+            return
+        }
+
+        let signature = extracted.urls.map(\.absoluteString).joined(separator: "\n")
+        let now = Date()
+        if lastSelectionSignature == signature && now.timeIntervalSince(lastSelectionDate) < 0.7 {
+            return
+        }
+        lastSelectionSignature = signature
+        lastSelectionDate = now
+
+        presentPanel(extracted: extracted, near: releasePoint, startInHoldDragMode: false)
     }
 
     private func cancelPendingHold() {
         holdTimer?.invalidate()
         holdTimer = nil
-        isPressActive = false
-        didTriggerPanelForCurrentPress = false
+        isHoldTimerActive = false
+    }
+
+    private func cancelPendingSelectionCheck() {
+        selectionCheckTimer?.invalidate()
+        selectionCheckTimer = nil
     }
 
     private func fireHoldTrigger() {
         holdTimer = nil
-        guard isPressActive else { return }
+        guard isHoldTimerActive else { return }
+        isHoldTimerActive = false
 
         // 二次确认左键仍处于按住状态且未漂移
-        guard (NSEvent.pressedMouseButtons & 1) != 0 else {
-            cancelPendingHold()
-            return
-        }
+        guard (NSEvent.pressedMouseButtons & 1) != 0 else { return }
         let currentLoc = NSEvent.mouseLocation
-        guard hypot(currentLoc.x - pressStartPoint.x, currentLoc.y - pressStartPoint.y) <= maxDriftDistance else {
-            cancelPendingHold()
+        guard hypot(currentLoc.x - pressStartPoint.x, currentLoc.y - pressStartPoint.y) <= maxHoldDriftDistance else {
             return
         }
 
-        // 执行无障碍附近链接空间吸附（找不到链接则 100% 静默）
         guard let extracted = AXLinkMagnetExtractor.extractLinksNear(
             cocoaPoint: pressStartPoint,
             excludedBundleIds: appState.config.longPressMagnet.excludedBundleIds
         ) else {
-            cancelPendingHold()
             return
         }
 
         didTriggerPanelForCurrentPress = true
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        presentPanel(extracted: extracted, near: pressStartPoint, startInHoldDragMode: true)
+    }
 
+    private func presentPanel(
+        extracted: MagnetExtractResult,
+        near anchorPoint: NSPoint,
+        startInHoldDragMode: Bool
+    ) {
         panelController.show(
             urls: extracted.urls,
             sourceApp: extracted.sourceApp,
             browsers: appState.visibleHUDBrowsers,
             trackingConfig: appState.config.trackingClean,
-            near: pressStartPoint,
+            near: anchorPoint,
+            startInHoldDragMode: startInHoldDragMode,
             onOpenInBrowser: { [weak self] url, target in
                 self?.appState.openURLDirectly(url, in: target, sourceApp: extracted.sourceApp)
                 self?.onActionSucceeded?()
@@ -692,6 +977,7 @@ final class MagnetLinkPanelController {
         browsers: [InstalledBrowser],
         trackingConfig: TrackingCleanConfig,
         near anchorPoint: NSPoint,
+        startInHoldDragMode: Bool = true,
         onOpenInBrowser: @escaping (URL, BrowserTarget) -> Void,
         onOpenByRule: @escaping (URL) -> Void,
         onCopyClean: @escaping (URL) -> Void
@@ -701,7 +987,7 @@ final class MagnetLinkPanelController {
         self.onOpenInBrowser = onOpenInBrowser
         self.onOpenByRule = onOpenByRule
         self.onCopyClean = onCopyClean
-        self.isInHoldDragMode = true
+        self.isInHoldDragMode = startInHoldDragMode
         self.remainingTime = autoDismissDuration
 
         viewModel.configure(urls: urls, browsers: browsers, trackingConfig: trackingConfig, sourceName: sourceApp.name)
@@ -794,6 +1080,10 @@ final class MagnetLinkPanelController {
                 self?.viewModel.isVisibleAnimated = true
             }
         }
+
+        if !startInHoldDragMode {
+            startAutoDismissCountdown()
+        }
     }
 
     /// 鼠标按住不松拖动时，实时更新被滑中的目标（并给予轻触觉反馈）
@@ -819,7 +1109,6 @@ final class MagnetLinkPanelController {
             return
         }
 
-        // 若用户在原位或浮条附近松手，则保留浮条 6 秒供继续点击 / 切 1/2 / 选无痕
         let distFromAnchor = hypot(screenPoint.x - anchorPoint.x, screenPoint.y - anchorPoint.y)
         if distFromAnchor <= 64 || containsScreenPoint(screenPoint) {
             startAutoDismissCountdown()
@@ -965,7 +1254,6 @@ final class MagnetLinkPanelController {
         var x = anchor.x - panelSize.width / 2
         x = max(visible.minX + 10, min(x, visible.maxX - panelSize.width - 10))
 
-        // 默认弹在光标正上方 22pt（一滑即中浏览器图标）；空间不足时自动翻到下方
         let preferredAboveY = anchor.y + 22
         if preferredAboveY + panelSize.height + 8 <= visible.maxY {
             return (NSPoint(x: x, y: preferredAboveY), true)
@@ -1049,7 +1337,6 @@ struct MagnetLinkPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
-                // 首行：磁吸链接徽章 + 精简网址（点击可按规则直开）+ 多链接切换胶囊 + 极简动作
                 HStack(spacing: 5) {
                     let isRuleHighlighted = viewModel.dragHighlightedTarget == .routeByRule
                     Button(action: onOpenByRule) {
@@ -1152,7 +1439,6 @@ struct MagnetLinkPanelView: View {
                     .fixedSize()
                 }
 
-                // 第二行：玲珑纯图标浏览器排（支持按住滑选松手秒开 & 悬停弹簧放大）
                 HStack(spacing: 5) {
                     ForEach(viewModel.browsers.prefix(8)) { browser in
                         let isDragHit = viewModel.dragHighlightedTarget == .browser(browser.bundleId)
@@ -1218,7 +1504,6 @@ struct MagnetLinkPanelView: View {
             .padding(.top, 7)
             .padding(.bottom, 6)
 
-            // 底部 2px 极细自动收起进度微光条
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Color.primary.opacity(0.06)
