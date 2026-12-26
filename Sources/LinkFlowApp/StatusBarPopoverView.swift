@@ -50,6 +50,8 @@ final class StatusBarPopoverController {
             from: NSPasteboard.general.string(forType: .string)
         )
         viewModel.expandedHistoryId = nil
+        viewModel.isClipboardExpanded = false
+        viewModel.clipboardOpenInPrivate = false
 
         let contentView = StatusBarControlCenterView(
             appState: appState,
@@ -148,6 +150,8 @@ final class StatusBarPopoverController {
 final class StatusBarPopoverViewModel: ObservableObject {
     @Published var clipboardURL: URL?
     @Published var expandedHistoryId: UUID?
+    @Published var isClipboardExpanded: Bool = false
+    @Published var clipboardOpenInPrivate: Bool = false
 }
 
 // MARK: - 控制中心风格毛玻璃主视图
@@ -460,82 +464,117 @@ struct StatusBarControlCenterView: View {
         )
     }
 
-    // MARK: - 4. Smart Clipboard Quick Bar
+    // MARK: - 4. Smart Clipboard Quick Bar（原地向左弹簧展开全部浏览器，零跳窗零鼠标长途移动）
 
     private func clipboardQuickCard(url: URL) -> some View {
         let clipSource = SourceAppInfo(bundleId: nil, name: "剪贴板", appPath: nil, pid: nil, processNames: [], resolutionMethod: "clipboard")
         let cleanRes = URLCleaner.clean(url, config: appState.config.trackingClean)
-        let quickBrowsers = Array(appState.orderedBrowsers.prefix(2))
+        let allBrowsers = appState.orderedBrowsers
+        let quickBrowsers = Array(allBrowsers.prefix(2))
+        let hasPrivateBrowser = allBrowsers.contains(where: \.supportsPrivateMode)
 
-        return HStack(spacing: 8) {
-            Image(systemName: "doc.on.clipboard")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.accentColor)
+        return HStack(spacing: 6) {
+            if !viewModel.isClipboardExpanded {
+                // 收起态：剪贴板图标 + 精简网址 + 前 2 个常用浏览器
+                HStack(spacing: 7) {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.accentColor)
 
-            Text(compactURL(url))
-                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                .foregroundColor(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(url.absoluteString)
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 5) {
-                ForEach(quickBrowsers) { browser in
-                    Button {
-                        let target = BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
-                        appState.openURLDirectly(url, in: target, sourceApp: clipSource)
-                        onDismiss()
-                    } label: {
-                        AppIconView(
-                            bundleId: browser.bundleId,
-                            appPath: browser.appPath,
-                            fallbackSymbol: "globe",
-                            size: 18
-                        )
-                        .frame(width: 26, height: 24)
-                        .background(Color.primary.opacity(0.07))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help("用 \(browser.name) 打开剪贴板链接")
+                    Text(compactURL(url))
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(url.absoluteString)
                 }
+                .transition(.move(edge: .leading).combined(with: .opacity))
 
-                if cleanRes.strippedCount > 0 {
-                    Button {
-                        appState.copyToClipboard(cleanRes.url.absoluteString)
-                        onDismiss()
-                    } label: {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.green)
-                            .frame(width: 26, height: 24)
-                            .background(Color.green.opacity(0.14))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    ForEach(quickBrowsers) { browser in
+                        clipboardBrowserMiniButton(browser: browser, url: url, source: clipSource, isPrivate: false)
                     }
-                    .buttonStyle(.plain)
-                    .help("净化 \(cleanRes.strippedCount) 个追踪参数并重新复制")
-                } else {
-                    Button {
-                        onDismiss()
-                        appState.showHUDForManualURL(url, sourceLabel: "剪贴板")
-                    } label: {
-                        Image(systemName: "rectangle.grid.3x2")
-                            .font(.system(size: 11))
-                            .foregroundColor(.primary.opacity(0.75))
-                            .frame(width: 26, height: 24)
-                            .background(Color.primary.opacity(0.07))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help("弹出 HUD 选择器")
                 }
+                .fixedSize()
+                .transition(.opacity)
+            } else {
+                // 展开态：原地向左弹簧滑开全部浏览器图标 + 无痕切换 +（若有追踪参数）净化复制
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(allBrowsers) { browser in
+                            let usePrivate = viewModel.clipboardOpenInPrivate && browser.supportsPrivateMode
+                            clipboardBrowserMiniButton(browser: browser, url: url, source: clipSource, isPrivate: usePrivate)
+                        }
+
+                        if hasPrivateBrowser {
+                            Button {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                    viewModel.clipboardOpenInPrivate.toggle()
+                                }
+                            } label: {
+                                Image(systemName: "eye.slash.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(viewModel.clipboardOpenInPrivate ? .white : .secondary)
+                                    .frame(width: 26, height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(viewModel.clipboardOpenInPrivate ? Color.purple.opacity(0.88) : Color.primary.opacity(0.07))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(viewModel.clipboardOpenInPrivate ? "无痕打开已开启" : "切换无痕打开")
+                        }
+
+                        if cleanRes.strippedCount > 0 {
+                            Button {
+                                appState.copyToClipboard(cleanRes.url.absoluteString)
+                                onDismiss()
+                            } label: {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(.green)
+                                    .frame(width: 26, height: 24)
+                                    .background(Color.green.opacity(0.14))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help("净化 \(cleanRes.strippedCount) 个追踪参数并重新复制")
+                        }
+                    }
+                }
+                .transition(.asymmetric(
+                    insertion: .move(edge: .trailing).combined(with: .opacity),
+                    removal: .move(edge: .trailing).combined(with: .opacity)
+                ))
             }
+
+            // 最右侧锚定展开/收起按钮（鼠标零位移原地操控）
+            Button {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
+                    viewModel.isClipboardExpanded.toggle()
+                    if !viewModel.isClipboardExpanded {
+                        viewModel.clipboardOpenInPrivate = false
+                    }
+                }
+            } label: {
+                Image(systemName: viewModel.isClipboardExpanded ? "chevron.right" : "rectangle.grid.3x2")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(viewModel.isClipboardExpanded ? .accentColor : .primary.opacity(0.78))
+                    .frame(width: 26, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(viewModel.isClipboardExpanded ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07))
+                    )
+            }
+            .buttonStyle(.plain)
             .fixedSize()
+            .help(viewModel.isClipboardExpanded ? "收起" : "向左展开全部浏览器与无痕选项")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .frame(height: 40)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(Color.accentColor.opacity(colorScheme == .light ? 0.10 : 0.14))
@@ -544,6 +583,43 @@ struct StatusBarControlCenterView: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .stroke(Color.accentColor.opacity(0.24), lineWidth: 1)
         )
+        .clipped()
+    }
+
+    private func clipboardBrowserMiniButton(
+        browser: InstalledBrowser,
+        url: URL,
+        source: SourceAppInfo,
+        isPrivate: Bool
+    ) -> some View {
+        Button {
+            let target = BrowserTarget(
+                bundleId: browser.bundleId,
+                displayName: browser.name,
+                appPath: browser.appPath,
+                openInPrivateMode: isPrivate
+            )
+            appState.openURLDirectly(url, in: target, sourceApp: source)
+            onDismiss()
+        } label: {
+            AppIconView(
+                bundleId: browser.bundleId,
+                appPath: browser.appPath,
+                fallbackSymbol: "globe",
+                size: 18
+            )
+            .frame(width: 26, height: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isPrivate ? Color.purple.opacity(0.18) : Color.primary.opacity(0.07))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(isPrivate ? Color.purple.opacity(0.75) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(isPrivate ? "用 \(browser.name) 无痕窗口打开" : "用 \(browser.name) 打开剪贴板链接")
     }
 
     // MARK: - 5. Compact Recent History (Top 3)
