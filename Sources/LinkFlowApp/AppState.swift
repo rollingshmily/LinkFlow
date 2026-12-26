@@ -67,6 +67,7 @@ final class AppState: ObservableObject {
     let configStore: ConfigStore
     let sourceResolver: SourceAppResolver
     let updateManager: UpdateManager
+    let settingsUI = SettingsUIState()
 
     var onRequestShowHUD: ((RouteEvaluationResult) -> Void)?
     var onRequestShowWindow: ((SidebarTab?) -> Void)?
@@ -157,6 +158,15 @@ final class AppState: ObservableObject {
                     }
                 }
             }
+        }
+        // 清理早期版本遗留在老 config.json 中的易误伤短参数 / 业务关键参数
+        let legacyRiskyParams: Set<String> = ["s", "t", "ts", "xsec_token"]
+        let filteredParams = loadedConfig.trackingClean.stripQueryParams.filter {
+            !legacyRiskyParams.contains($0.lowercased())
+        }
+        if filteredParams.count != loadedConfig.trackingClean.stripQueryParams.count {
+            loadedConfig.trackingClean.stripQueryParams = filteredParams
+            migrated = true
         }
         self.config = loadedConfig
         if migrated {

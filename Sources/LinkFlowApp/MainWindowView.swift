@@ -60,7 +60,7 @@ struct MainWindowView: View {
                                 case .sandbox:
                                     SandboxTestView(appState: appState)
                                 case .settings:
-                                    SettingsView(appState: appState)
+                                    SettingsView(appState: appState, availableWidth: detailWidth)
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
