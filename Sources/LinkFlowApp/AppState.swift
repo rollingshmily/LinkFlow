@@ -70,6 +70,7 @@ final class AppState: ObservableObject {
     var onRequestShowWindow: ((SidebarTab?) -> Void)?
     var onMenuStateChanged: (() -> Void)?
     var onRouteSucceeded: (() -> Void)?
+    var onInternalClipboardWrite: (() -> Void)?
 
     private var recentEventKeys: [(key: String, date: Date)] = []
     private var pauseTimer: Timer?
@@ -682,6 +683,7 @@ final class AppState: ObservableObject {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
+        onInternalClipboardWrite?()
     }
 
     private func isHUDModifierPressed(_ flags: NSEvent.ModifierFlags) -> Bool {

@@ -171,7 +171,7 @@ private struct HistoryLogCard: View {
                 AppIconView(
                     bundleId: entry.sourceApp.bundleId,
                     appPath: entry.sourceApp.appPath,
-                    fallbackSymbol: "app.dashed",
+                    fallbackSymbol: entry.sourceApp.name == "剪贴板" ? "doc.on.clipboard" : "app.dashed",
                     fallbackName: entry.sourceApp.name,
                     size: isCompact ? 32 : 34
                 )
@@ -410,7 +410,7 @@ private struct HistoryLogCard: View {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .bold))
                     if !isCompact {
-                        Text("建规则")
+                        Text("新建")
                             .font(.system(size: 11, weight: .semibold))
                     }
                 }
@@ -423,7 +423,7 @@ private struct HistoryLogCard: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("一键为此来源应用创建规则")
+            .help("一键为此来源应用新建规则")
         }
         .fixedSize(horizontal: true, vertical: false)
     }

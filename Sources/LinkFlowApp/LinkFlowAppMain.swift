@@ -13,7 +13,7 @@ enum LinkFlowEntryPoint {
     }
 }
 
-/// 叠加在菜单栏按钮上的透明交互层：同时支持左键按需弹最新菜单、右键秒切暂停/恢复、以及拖入链接直唤 HUD
+/// 叠加在菜单栏按钮上的透明交互层：左键呼出控制中心式毛玻璃面板、右键秒切暂停/恢复、拖入链接直唤 HUD
 final class StatusBarOverlayView: NSView {
     var onLeftClick: (() -> Void)?
     var onRightClick: (() -> Void)?
@@ -87,21 +87,16 @@ final class StatusBarOverlayView: NSView {
     }
 }
 
-/// 菜单回调载荷封装
-private final class MenuActionPayload: NSObject {
-    let handler: @MainActor () -> Void
-    init(_ handler: @escaping @MainActor () -> Void) {
-        self.handler = handler
-    }
-}
-
 @MainActor
-final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var appState: AppState!
     private var statusItem: NSStatusItem!
     private var statusOverlayView: StatusBarOverlayView?
     private var mainWindow: NSWindow?
     private let hudController = HUDPickerController()
+    private let popoverController = StatusBarPopoverController()
+    private let clipboardMonitor = ClipboardMonitor()
+    private let clipboardDropBarController = ClipboardDropBarController()
     private var receivedURLOnLaunch = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -164,11 +159,13 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         return scheme == "http" || scheme == "https" || scheme == "linkflow"
     }
 
-    // MARK: - Status Bar Setup & Gestures
+    // MARK: - Status Bar Setup & Control Center Popover
 
     private func setupAppStateCallbacks() {
         appState.onRequestShowHUD = { [weak self] evaluation in
             guard let self else { return }
+            self.popoverController.dismiss()
+            self.clipboardDropBarController.dismissImmediately()
             self.hudController.show(
                 evaluation: evaluation,
                 browsers: self.appState.visibleHUDBrowsers,
@@ -187,6 +184,7 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
         appState.onMenuStateChanged = { [weak self] in
             self?.refreshStatusBarAppearance()
+            self?.syncClipboardMonitorState()
         }
 
         appState.updateManager.onUpdateStateChanged = { [weak self] in
@@ -196,6 +194,46 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         appState.onRouteSucceeded = { [weak self] in
             self?.pulseStatusBarIcon()
         }
+
+        appState.onInternalClipboardWrite = { [weak self] in
+            self?.clipboardMonitor.markInternalCopy()
+        }
+
+        popoverController.onVisibilityChanged = { [weak self] visible in
+            self?.statusItem.button?.highlight(visible)
+            if visible {
+                self?.clipboardDropBarController.dismissImmediately()
+            }
+        }
+
+        clipboardMonitor.onWebURLCopied = { [weak self] url in
+            guard let self else { return }
+            guard !self.popoverController.isShown else { return }
+            let clipSource = SourceAppInfo(bundleId: nil, name: "剪贴板", appPath: nil, pid: nil, processNames: [], resolutionMethod: "clipboard-ask")
+            self.clipboardDropBarController.show(
+                url: url,
+                browsers: self.appState.visibleHUDBrowsers,
+                trackingConfig: self.appState.config.trackingClean,
+                relativeTo: self.statusItem.button,
+                onSelect: { [weak self] target in
+                    self?.appState.openURLDirectly(url, in: target, sourceApp: clipSource)
+                },
+                onCleanCopy: { [weak self] cleanedURL in
+                    self?.appState.copyToClipboard(cleanedURL.absoluteString)
+                    self?.pulseStatusBarIcon()
+                }
+            )
+        }
+
+        syncClipboardMonitorState()
+    }
+
+    private func syncClipboardMonitorState() {
+        let shouldMonitor = appState.config.alwaysAskWithHUD && !appState.config.isPaused
+        clipboardMonitor.setEnabled(shouldMonitor)
+        if !shouldMonitor {
+            clipboardDropBarController.dismissImmediately()
+        }
     }
 
     private func setupStatusBarItem() {
@@ -204,16 +242,33 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "LinkFlow")
             image?.isTemplate = true
             button.image = image
-            // 显式置空 toolTip，避免触发 macOS NSStatusBarButton 坐标漂移导致桌面凭空飘出幽灵气泡
+            // 显式置空 toolTip，避免 macOS NSStatusBarButton 坐标漂移在桌面凭空冒出幽灵气泡
             button.toolTip = nil
 
             let overlay = StatusBarOverlayView(frame: button.bounds)
             overlay.autoresizingMask = [.width, .height]
             overlay.onLeftClick = { [weak self] in
-                self?.presentDynamicStatusMenu()
+                guard let self, let btn = self.statusItem.button else { return }
+                self.popoverController.toggle(
+                    relativeTo: btn,
+                    appState: self.appState,
+                    onOpenMainWindow: { [weak self] tab in
+                        self?.showMainWindow(tab: tab)
+                    },
+                    onCheckUpdate: { [weak self] in
+                        self?.showMainWindow(tab: .settings)
+                        Task {
+                            await self?.appState.updateManager.checkForUpdates(userInitiated: true)
+                        }
+                    },
+                    onQuit: {
+                        NSApp.terminate(nil)
+                    }
+                )
             }
             overlay.onRightClick = { [weak self] in
                 guard let self else { return }
+                self.popoverController.dismiss()
                 self.appState.togglePaused()
                 self.pulseStatusBarIcon()
             }
@@ -233,7 +288,6 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         statusItem.button?.appearsDisabled = appState.config.isPaused
     }
 
-    /// 每次后台分流成功或右键切换状态时，轻轻脉冲闪动一下菜单栏图标作为克制反馈
     private func pulseStatusBarIcon() {
         guard let button = statusItem.button else { return }
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -245,391 +299,6 @@ final class LinkFlowAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 button.animator().alphaValue = 1.0
             }
         })
-    }
-
-    private func presentDynamicStatusMenu() {
-        appState.refreshDefaultBrowserStatus()
-        let menu = buildDynamicStatusMenu()
-        menu.delegate = self
-        statusItem.menu = menu
-        statusItem.button?.performClick(nil)
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        // 关闭后立刻解绑，确保下一次左键实时重绘（剪贴板/倒计时）且右键手势始终可用
-        statusItem.menu = nil
-        statusItem.button?.highlight(false)
-    }
-
-    // MARK: - Rich Dynamic Status Menu
-
-    private func buildDynamicStatusMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-
-        // 1. 顶部实时运行状态
-        let statusTitle: String
-        if appState.config.isPaused {
-            if let remain = appState.remainingPauseMinutes {
-                statusTitle = "⏸ 分流已暂停（剩余约 \(remain) 分钟自动恢复）"
-            } else {
-                statusTitle = "⏸ 分流已暂停（右键图标可快速恢复）"
-            }
-        } else if appState.config.alwaysAskWithHUD {
-            statusTitle = "◎ 询问模式（每次点击均弹出选择器）"
-        } else if appState.defaultBrowserStatus.isLinkFlowDefault {
-            statusTitle = "● LinkFlow 运行中（已设为默认浏览器）"
-        } else {
-            statusTitle = "○ 未设为系统默认浏览器（当前：\(appState.defaultBrowserStatus.currentBrowserName)）"
-        }
-        let statusHeader = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
-        statusHeader.isEnabled = false
-        menu.addItem(statusHeader)
-
-        if !appState.defaultBrowserStatus.isLinkFlowDefault {
-            menu.addItem(makeActionItem("一键设为系统默认浏览器…", symbol: "checkmark.shield") { [weak self] in
-                self?.appState.setAsDefaultBrowser()
-            })
-        }
-
-        // 2. 智能剪贴板链接感应（仅当剪贴板存在 http/https 链接时自动现身）
-        if let clipURL = ClipboardURLParser.extractFirstWebURL(from: NSPasteboard.general.string(forType: .string)) {
-            menu.addItem(.separator())
-            let host = clipURL.host ?? clipURL.absoluteString
-            let clipItem = NSMenuItem(title: "打开剪贴板链接（\(host)）", action: nil, keyEquivalent: "")
-            clipItem.image = smallSymbolImage("doc.on.clipboard")
-            clipItem.submenu = buildClipboardSubmenu(for: clipURL)
-            menu.addItem(clipItem)
-        }
-
-        menu.addItem(.separator())
-
-        // 3. 运行模式速切（规则自动 / 每次询问 / 定时暂停 15m / 1h / 一直暂停）
-        let modeSummary: String
-        if appState.config.isPaused {
-            if let remain = appState.remainingPauseMinutes {
-                modeSummary = "暂停中（剩 \(remain)m）"
-            } else {
-                modeSummary = "已暂停"
-            }
-        } else if appState.config.alwaysAskWithHUD {
-            modeSummary = "每次弹出选择器"
-        } else {
-            modeSummary = "规则自动分流"
-        }
-        let modeItem = NSMenuItem(title: "运行模式：\(modeSummary)", action: nil, keyEquivalent: "")
-        modeItem.image = smallSymbolImage("dial.medium")
-        modeItem.submenu = buildRoutingModeSubmenu()
-        menu.addItem(modeItem)
-
-        // 4. 默认兜底浏览器速切
-        let defaultItem = NSMenuItem(title: "默认兜底：\(appState.config.defaultBrowser.summaryLabel)", action: nil, keyEquivalent: "")
-        defaultItem.image = smallAppIcon(bundleId: appState.config.defaultBrowser.bundleId, appPath: appState.config.defaultBrowser.appPath)
-            ?? smallSymbolImage("globe")
-        defaultItem.submenu = buildDefaultBrowserSubmenu()
-        menu.addItem(defaultItem)
-
-        // 5. 快速切换规则子菜单（零开主窗秒改每条规则的目标浏览器与启用开关）
-        if !appState.config.rules.isEmpty {
-            let quickRulesItem = NSMenuItem(title: "快速切换规则（\(appState.config.rules.count)）", action: nil, keyEquivalent: "")
-            quickRulesItem.image = smallSymbolImage("bolt.horizontal")
-            quickRulesItem.submenu = buildQuickRulesSubmenu()
-            menu.addItem(quickRulesItem)
-        }
-
-        // 6. 最近跳转（每条带来源图标，悬停展开：换浏览器重开 / 一键改该应用规则 / 复制）
-        if !appState.history.isEmpty {
-            menu.addItem(.separator())
-            let recentHeader = NSMenuItem(title: "最近跳转（悬停可重开或秒改规则）", action: nil, keyEquivalent: "")
-            recentHeader.isEnabled = false
-            menu.addItem(recentHeader)
-
-            for entry in appState.history.prefix(5) {
-                let shortHost = URL(string: entry.finalURL)?.host ?? entry.finalURL
-                let title = "\(entry.sourceApp.name) → \(entry.targetLabel)  (\(shortHost))"
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                item.image = smallAppIcon(bundleId: entry.sourceApp.bundleId, appPath: entry.sourceApp.appPath)
-                    ?? smallSymbolImage("app.dashed")
-                item.submenu = buildRecentLogSubmenu(for: entry)
-                menu.addItem(item)
-            }
-        }
-
-        menu.addItem(.separator())
-
-        // 7. 主界面、测试沙盒、检查更新与退出
-        let openWindowItem = makeActionItem("打开 LinkFlow 主界面", keyEquivalent: ",") { [weak self] in
-            self?.showMainWindow()
-        }
-        menu.addItem(openWindowItem)
-
-        let sandboxItem = makeActionItem("规则测试沙盒", keyEquivalent: "t") { [weak self] in
-            self?.showMainWindow(tab: .sandbox)
-        }
-        menu.addItem(sandboxItem)
-
-        let updateTitle: String
-        if let rel = appState.updateManager.availableRelease {
-            updateTitle = "✨ 发现新版本 v\(rel.version) — 立即更新…"
-        } else {
-            updateTitle = "检查更新…（当前 v\(UpdateService.currentAppVersion)）"
-        }
-        let checkUpdateItem = makeActionItem(updateTitle, keyEquivalent: "u") { [weak self] in
-            self?.showMainWindow(tab: .settings)
-            Task {
-                await self?.appState.updateManager.checkForUpdates(userInitiated: true)
-            }
-        }
-        menu.addItem(checkUpdateItem)
-
-        menu.addItem(.separator())
-
-        let hintItem = NSMenuItem(title: "提示：右键图标秒切暂停 · 拖入网址弹选择器", action: nil, keyEquivalent: "")
-        hintItem.isEnabled = false
-        menu.addItem(hintItem)
-
-        let quitItem = makeActionItem("退出 LinkFlow", keyEquivalent: "q") {
-            NSApp.terminate(nil)
-        }
-        menu.addItem(quitItem)
-
-        return menu
-    }
-
-    private func buildClipboardSubmenu(for clipURL: URL) -> NSMenu {
-        let submenu = NSMenu()
-        let clipSource = SourceAppInfo(bundleId: nil, name: "剪贴板", appPath: nil, pid: nil, processNames: [], resolutionMethod: "clipboard")
-
-        submenu.addItem(makeActionItem("按分流规则自动打开", symbol: "arrow.triangle.branch") { [weak self] in
-            self?.appState.routeURL(clipURL, sourceApp: clipSource, modifierFlags: [])
-        })
-        submenu.addItem(makeActionItem("弹出 HUD 选择器挑选", symbol: "rectangle.grid.3x2") { [weak self] in
-            self?.appState.showHUDForManualURL(clipURL, sourceLabel: "剪贴板")
-        })
-
-        submenu.addItem(.separator())
-
-        for browser in appState.orderedBrowsers {
-            let target = BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
-            let item = makeActionItem("用 \(browser.name) 打开") { [weak self] in
-                self?.appState.openURLDirectly(clipURL, in: target, sourceApp: clipSource)
-            }
-            item.image = smallAppIcon(bundleId: browser.bundleId, appPath: browser.appPath)
-            submenu.addItem(item)
-
-            if browser.supportsPrivateMode {
-                let privTarget = BrowserTarget(
-                    bundleId: browser.bundleId,
-                    displayName: browser.name,
-                    appPath: browser.appPath,
-                    openInPrivateMode: true
-                )
-                let privItem = makeActionItem("用 \(browser.name) 无痕窗口打开", symbol: "eye.slash") { [weak self] in
-                    self?.appState.openURLDirectly(clipURL, in: privTarget, sourceApp: clipSource)
-                }
-                submenu.addItem(privItem)
-            }
-        }
-
-        submenu.addItem(.separator())
-
-        let cleanRes = URLCleaner.clean(clipURL, config: appState.config.trackingClean)
-        if cleanRes.strippedCount > 0 {
-            submenu.addItem(makeActionItem("净化 \(cleanRes.strippedCount) 个追踪参数并重新复制", symbol: "sparkles") { [weak self] in
-                self?.appState.copyToClipboard(cleanRes.url.absoluteString)
-                self?.pulseStatusBarIcon()
-            })
-        } else {
-            submenu.addItem(makeActionItem("复制完整链接", symbol: "doc.on.doc") { [weak self] in
-                self?.appState.copyToClipboard(clipURL.absoluteString)
-            })
-        }
-
-        return submenu
-    }
-
-    private func buildRoutingModeSubmenu() -> NSMenu {
-        let submenu = NSMenu()
-
-        let autoItem = makeActionItem("规则自动分流（默认）", symbol: "arrow.triangle.branch") { [weak self] in
-            self?.appState.setRoutingModeAuto()
-        }
-        autoItem.state = (!appState.config.isPaused && !appState.config.alwaysAskWithHUD) ? .on : .off
-        submenu.addItem(autoItem)
-
-        let askItem = makeActionItem("每次弹出选择器询问", symbol: "rectangle.grid.3x2") { [weak self] in
-            self?.appState.setRoutingModeAlwaysAsk()
-        }
-        askItem.state = (!appState.config.isPaused && appState.config.alwaysAskWithHUD) ? .on : .off
-        submenu.addItem(askItem)
-
-        submenu.addItem(.separator())
-
-        let p15 = makeActionItem("暂停分流 15 分钟（自动恢复）", symbol: "timer") { [weak self] in
-            self?.appState.pauseRouting(durationMinutes: 15)
-        }
-        submenu.addItem(p15)
-
-        let p60 = makeActionItem("暂停分流 1 小时（自动恢复）", symbol: "clock") { [weak self] in
-            self?.appState.pauseRouting(durationMinutes: 60)
-        }
-        submenu.addItem(p60)
-
-        let pAlways = makeActionItem("一直暂停（统一走默认兜底浏览器）", symbol: "pause.circle") { [weak self] in
-            self?.appState.pauseRouting(durationMinutes: nil)
-        }
-        pAlways.state = (appState.config.isPaused && appState.pauseResumeDate == nil) ? .on : .off
-        submenu.addItem(pAlways)
-
-        return submenu
-    }
-
-    private func buildDefaultBrowserSubmenu() -> NSMenu {
-        let submenu = NSMenu()
-        for browser in appState.orderedBrowsers {
-            let item = makeActionItem(browser.name) { [weak self] in
-                self?.appState.setDefaultBrowser(
-                    BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
-                )
-            }
-            item.state = (browser.bundleId == appState.config.defaultBrowser.bundleId) ? .on : .off
-            item.image = smallAppIcon(bundleId: browser.bundleId, appPath: browser.appPath)
-            submenu.addItem(item)
-        }
-        return submenu
-    }
-
-    private func buildQuickRulesSubmenu() -> NSMenu {
-        let submenu = NSMenu()
-        for rule in appState.config.rules {
-            let title = rule.isEnabled ? rule.displayTitle : "（已停用）\(rule.displayTitle)"
-            let ruleItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            if let first = rule.sourceApps.first {
-                ruleItem.image = smallAppIcon(bundleId: first.bundleId, appPath: first.appPath)
-                    ?? smallSymbolImage("app.badge")
-            } else {
-                ruleItem.image = smallSymbolImage("link")
-            }
-
-            let detailMenu = NSMenu()
-            let toggleItem = makeActionItem(rule.isEnabled ? "停用此规则" : "启用此规则", symbol: rule.isEnabled ? "pause.circle" : "play.circle") { [weak self] in
-                self?.appState.toggleRuleEnabled(id: rule.id)
-            }
-            detailMenu.addItem(toggleItem)
-            detailMenu.addItem(.separator())
-
-            for browser in appState.orderedBrowsers {
-                let target = BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
-                let bItem = makeActionItem("改为 → \(browser.name)") { [weak self] in
-                    self?.appState.setInlineRuleTarget(ruleId: rule.id, action: .openInBrowser, target: target)
-                }
-                bItem.state = (rule.action == .openInBrowser && rule.target.bundleId == browser.bundleId && !rule.target.openInPrivateMode) ? .on : .off
-                bItem.image = smallAppIcon(bundleId: browser.bundleId, appPath: browser.appPath)
-                detailMenu.addItem(bItem)
-            }
-
-            detailMenu.addItem(.separator())
-
-            let hudItem = makeActionItem("改为 → 弹出选择器询问", symbol: "rectangle.grid.3x2") { [weak self] in
-                self?.appState.setInlineRuleTarget(ruleId: rule.id, action: .askWithHUD, target: nil)
-            }
-            hudItem.state = (rule.action == .askWithHUD) ? .on : .off
-            detailMenu.addItem(hudItem)
-
-            let copyItem = makeActionItem("改为 → 仅复制链接", symbol: "doc.on.doc") { [weak self] in
-                self?.appState.setInlineRuleTarget(ruleId: rule.id, action: .copyURL, target: nil)
-            }
-            copyItem.state = (rule.action == .copyURL) ? .on : .off
-            detailMenu.addItem(copyItem)
-
-            ruleItem.submenu = detailMenu
-            submenu.addItem(ruleItem)
-        }
-        return submenu
-    }
-
-    private func buildRecentLogSubmenu(for entry: RouteLogEntry) -> NSMenu {
-        let submenu = NSMenu()
-        guard let url = URL(string: entry.finalURL) else { return submenu }
-
-        let reopenHeader = NSMenuItem(title: "换浏览器重开", action: nil, keyEquivalent: "")
-        reopenHeader.isEnabled = false
-        submenu.addItem(reopenHeader)
-
-        for browser in appState.orderedBrowsers {
-            let isSame = (browser.bundleId == entry.targetBundleId)
-            let label = isSame ? "用 \(browser.name) 再次打开" : "换用 \(browser.name) 打开"
-            let target = BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
-            let item = makeActionItem(label) { [weak self] in
-                self?.appState.openURLDirectly(url, in: target, sourceApp: entry.sourceApp)
-            }
-            item.image = smallAppIcon(bundleId: browser.bundleId, appPath: browser.appPath)
-            submenu.addItem(item)
-        }
-
-        submenu.addItem(.separator())
-
-        // 一键将此来源应用的分流规则改为指定浏览器
-        let assignMenuItem = NSMenuItem(title: "将「\(entry.sourceApp.name)」规则设为", action: nil, keyEquivalent: "")
-        assignMenuItem.image = smallSymbolImage("arrow.triangle.branch")
-        let assignSub = NSMenu()
-        for browser in appState.orderedBrowsers {
-            let target = BrowserTarget(bundleId: browser.bundleId, displayName: browser.name, appPath: browser.appPath)
-            let item = makeActionItem(browser.name) { [weak self] in
-                self?.appState.quickAssignRule(for: entry.sourceApp, target: target)
-            }
-            item.image = smallAppIcon(bundleId: browser.bundleId, appPath: browser.appPath)
-            assignSub.addItem(item)
-        }
-        assignMenuItem.submenu = assignSub
-        submenu.addItem(assignMenuItem)
-
-        submenu.addItem(.separator())
-
-        submenu.addItem(makeActionItem("复制链接", symbol: "doc.on.doc") { [weak self] in
-            self?.appState.copyToClipboard(entry.finalURL)
-        })
-        submenu.addItem(makeActionItem("在跳转记录中查看", symbol: "clock.arrow.circlepath") { [weak self] in
-            self?.showMainWindow(tab: .history)
-        })
-
-        return submenu
-    }
-
-    // MARK: - Menu Helpers
-
-    private func makeActionItem(
-        _ title: String,
-        symbol: String? = nil,
-        keyEquivalent: String = "",
-        action: @escaping @MainActor () -> Void
-    ) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: #selector(handleMenuPayload(_:)), keyEquivalent: keyEquivalent)
-        item.target = self
-        item.representedObject = MenuActionPayload(action)
-        if let symbol {
-            item.image = smallSymbolImage(symbol)
-        }
-        return item
-    }
-
-    @objc private func handleMenuPayload(_ sender: NSMenuItem) {
-        if let payload = sender.representedObject as? MenuActionPayload {
-            payload.handler()
-        }
-    }
-
-    private func smallAppIcon(bundleId: String?, appPath: String?) -> NSImage? {
-        guard let icon = AppIconCache.icon(bundleId: bundleId, appPath: appPath) else { return nil }
-        let copy = icon.copy() as? NSImage
-        copy?.size = NSSize(width: 16, height: 16)
-        return copy
-    }
-
-    private func smallSymbolImage(_ name: String) -> NSImage? {
-        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)
-        img?.isTemplate = true
-        return img
     }
 
     // MARK: - Main Window Management

@@ -170,17 +170,17 @@ struct MainWindowView: View {
             Rectangle()
                 .fill(Color.primary.opacity(0.10))
                 .frame(height: 1)
+            let dotColor: Color = appState.config.isPaused
+                ? .orange
+                : (appState.config.alwaysAskWithHUD
+                    ? .purple
+                    : (appState.defaultBrowserStatus.isLinkFlowDefault ? .green : .secondary))
+
             HStack(spacing: 6) {
                 Circle()
-                    .fill(
-                        appState.config.isPaused
-                            ? Color.orange
-                            : (appState.config.alwaysAskWithHUD
-                                ? Color.purple
-                                : (appState.defaultBrowserStatus.isLinkFlowDefault ? Color.green : Color.secondary))
-                    )
+                    .fill(dotColor)
                     .frame(width: 7.5, height: 7.5)
-                    .shadow(color: (appState.defaultBrowserStatus.isLinkFlowDefault ? Color.green : Color.clear).opacity(0.55), radius: 3)
+                    .shadow(color: dotColor.opacity(0.55), radius: 3)
                 Text(sidebarStatusText(isCompact: isCompact))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.secondary)
@@ -207,12 +207,12 @@ struct MainWindowView: View {
             return "已暂停"
         }
         if appState.config.alwaysAskWithHUD {
-            return isCompact ? "询问模式" : "每次询问选择器"
+            return "每次询问"
         }
         if appState.defaultBrowserStatus.isLinkFlowDefault {
-            return isCompact ? "已接管" : "已接管默认浏览器"
+            return "全局接管"
         }
-        return isCompact ? "未设默认" : "尚未设为默认"
+        return "未设默认"
     }
 
     private func updateAvailableBanner(release: GitHubReleaseInfo) -> some View {
