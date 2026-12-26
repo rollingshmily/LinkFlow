@@ -122,6 +122,7 @@ struct HistoryLogView: View {
 /// - 中窗 (560..<720)：上行 [应用 → 图标+浏览器名 + 完整时间]；底栏 [命中规则名 + 图标复制/重开 + 文字建规则]
 /// - 宽窗 (>= 720)：全部完整展开（含 Bundle ID 与按钮文字）
 private struct HistoryLogCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let entry: RouteLogEntry
     let availableWidth: CGFloat
     let fullTimeText: String
@@ -245,11 +246,11 @@ private struct HistoryLogCard: View {
         .padding(.vertical, isCompact ? 10 : 12)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.055))
+                .fill(colorScheme == .light ? Color.white.opacity(0.46) : Color.primary.opacity(0.055))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.11), lineWidth: 1)
+                .stroke(colorScheme == .light ? Color.black.opacity(0.09) : Color.primary.opacity(0.11), lineWidth: 1)
         )
     }
 

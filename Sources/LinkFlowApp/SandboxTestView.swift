@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SandboxTestView: View {
     @ObservedObject var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     private var simulatedSourceApp: SourceAppInfo {
         if appState.sandboxSelectedAppKey == "__manual__" {
@@ -98,11 +99,11 @@ struct SandboxTestView: View {
                 .padding(16)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.primary.opacity(0.055))
+                        .fill(colorScheme == .light ? Color.white.opacity(0.46) : Color.primary.opacity(0.055))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(Color.primary.opacity(0.11), lineWidth: 1)
+                        .stroke(colorScheme == .light ? Color.black.opacity(0.09) : Color.primary.opacity(0.11), lineWidth: 1)
                 )
 
                 // 结果展示卡片

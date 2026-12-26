@@ -72,7 +72,8 @@ struct AppIconView: View {
         let symbol = isCLIOrCode ? "terminal.fill" : fallbackSymbol
         let colors: [Color] = isCLIOrCode
             ? [Color(red: 0.16, green: 0.52, blue: 0.98), Color(red: 0.42, green: 0.25, blue: 0.92)]
-            : [Color.accentColor.opacity(0.85), Color.accentColor.opacity(0.55)]
+            : [Color.primary.opacity(0.14), Color.primary.opacity(0.08)]
+        let iconTint: Color = isCLIOrCode ? .white : .primary.opacity(0.72)
 
         return ZStack {
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
@@ -81,19 +82,41 @@ struct AppIconView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                        .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                        .stroke(Color.primary.opacity(isCLIOrCode ? 0.12 : 0.12), lineWidth: 0.8)
                 )
             Image(systemName: symbol)
                 .font(.system(size: size * 0.48, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(iconTint)
         }
         .frame(width: size, height: size)
-        .shadow(color: colors[0].opacity(0.25), radius: 3, y: 1)
+    }
+}
+
+/// 规则左侧专用的极简语义小图标（用于纯域名规则 🔗 或全部应用 ⊞，柔和克制绝不抢真实 App 图标风头）
+struct RuleSymbolBadgeView: View {
+    let systemName: String
+    var tint: Color = .secondary
+    var size: CGFloat = 22
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                .fill(tint.opacity(0.14))
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                        .stroke(tint.opacity(0.22), lineWidth: 0.8)
+                )
+            Image(systemName: systemName)
+                .font(.system(size: size * 0.50, weight: .semibold))
+                .foregroundColor(tint)
+        }
+        .frame(width: size, height: size)
     }
 }
 
 /// 全局通透玻璃态输入框（彻底取代毛玻璃上会发黑的 .roundedBorder / controlBackgroundColor）
 struct GlassTextField: View {
+    @Environment(\.colorScheme) private var colorScheme
     let placeholder: String
     @Binding var text: String
     var isMonospaced: Bool = false
@@ -108,17 +131,18 @@ struct GlassTextField: View {
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(0.07))
+                    .fill(colorScheme == .light ? Color.white.opacity(0.50) : Color.primary.opacity(0.07))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                    .stroke(colorScheme == .light ? Color.black.opacity(0.11) : Color.primary.opacity(0.14), lineWidth: 1)
             )
     }
 }
 
 /// 全局通透玻璃态搜索框
 struct GlassSearchField: View {
+    @Environment(\.colorScheme) private var colorScheme
     let placeholder: String
     @Binding var text: String
     var onSubmit: (() -> Void)? = nil
@@ -147,11 +171,11 @@ struct GlassSearchField: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.07))
+                .fill(colorScheme == .light ? Color.white.opacity(0.50) : Color.primary.opacity(0.07))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                .stroke(colorScheme == .light ? Color.black.opacity(0.11) : Color.primary.opacity(0.14), lineWidth: 1)
         )
     }
 }

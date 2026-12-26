@@ -84,7 +84,7 @@ final class AppState: ObservableObject {
         var migrated = false
         for idx in loadedConfig.rules.indices {
             let n = loadedConfig.rules[idx].name
-            if n.contains("→") || n.contains("->") {
+            if n.contains("→") || n.contains("->") || n.hasSuffix("链接直开客户端") {
                 loadedConfig.rules[idx].name = ""
                 migrated = true
             }
@@ -576,7 +576,7 @@ final class AppState: ObservableObject {
             appPath: appURL.path
         )
         let rule = RoutingRule(
-            name: "\(appName) 链接直开客户端",
+            name: "",
             isEnabled: true,
             sourceApps: [],
             urlMatchMode: .domain,
@@ -585,7 +585,7 @@ final class AppState: ObservableObject {
             target: target
         )
         addRule(rule)
-        showBanner("已添加预设规则：\(rule.name)")
+        showBanner("已添加规则：\(domains) → \(appName)")
     }
 
     func exportConfigInteractive() {

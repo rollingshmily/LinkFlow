@@ -37,14 +37,9 @@ struct MainWindowView: View {
                     // 右侧全区通透毛玻璃主内容区
                     ZStack(alignment: .bottom) {
                         VStack(spacing: 0) {
-                            HStack {
-                                Spacer()
-                                Text("LinkFlow")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.secondary.opacity(0.75))
-                                Spacer()
-                            }
-                            .frame(height: 30)
+                            // 顶部保留简洁无字留白便于拖动窗口，与左侧红绿灯区域自然齐平
+                            Color.clear
+                                .frame(height: 18)
 
                             if !appState.defaultBrowserStatus.isLinkFlowDefault {
                                 defaultBrowserReminderBanner
@@ -175,23 +170,30 @@ struct MainWindowView: View {
             Rectangle()
                 .fill(Color.primary.opacity(0.10))
                 .frame(height: 1)
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Circle()
                     .fill(appState.config.isPaused ? Color.orange : (appState.defaultBrowserStatus.isLinkFlowDefault ? Color.green : Color.secondary))
-                    .frame(width: 8, height: 8)
-                    .shadow(color: (appState.defaultBrowserStatus.isLinkFlowDefault ? Color.green : Color.clear).opacity(0.6), radius: 3)
+                    .frame(width: 7.5, height: 7.5)
+                    .shadow(color: (appState.defaultBrowserStatus.isLinkFlowDefault ? Color.green : Color.clear).opacity(0.55), radius: 3)
                 Text(
                     appState.config.isPaused
-                        ? "分流已暂停"
-                        : (appState.defaultBrowserStatus.isLinkFlowDefault ? (isCompact ? "已接管默认" : "已接管默认浏览器") : "尚未设为默认")
+                        ? "已暂停"
+                        : (appState.defaultBrowserStatus.isLinkFlowDefault ? (isCompact ? "已接管" : "已接管默认浏览器") : (isCompact ? "未设默认" : "尚未设为默认"))
                 )
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
-                Spacer()
+
+                Spacer(minLength: 4)
+
+                Text("LinkFlow")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(.primary.opacity(0.55))
+                    .lineLimit(1)
+                    .help("LinkFlow v\(UpdateService.currentAppVersion)")
             }
-            .padding(.horizontal, isCompact ? 10 : 14)
-            .padding(.bottom, 12)
+            .padding(.horizontal, isCompact ? 10 : 12)
+            .padding(.bottom, 11)
         }
     }
 

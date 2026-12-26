@@ -33,9 +33,16 @@ final class AppPickerViewModel: ObservableObject, Identifiable {
 
 struct RulesView: View {
     @ObservedObject var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
     var availableWidth: CGFloat = 720
 
     private var isCompact: Bool { availableWidth < 560 }
+    private var glassCardFill: Color {
+        colorScheme == .light ? Color.white.opacity(0.46) : Color.primary.opacity(0.055)
+    }
+    private var glassCardStroke: Color {
+        colorScheme == .light ? Color.black.opacity(0.09) : Color.primary.opacity(0.11)
+    }
 
     private var filteredRules: [RoutingRule] {
         let q = appState.rulesSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -269,11 +276,11 @@ struct RulesView: View {
             .padding(.vertical, 12)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.primary.opacity(0.045))
+                    .fill(glassCardFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+                    .stroke(glassCardStroke, lineWidth: 1)
             )
 
             // 搜索框（规则数 > 3 或已输入搜索词时显示）
@@ -314,6 +321,7 @@ struct RulesView: View {
 
 private struct RuleCardRow: View {
     @ObservedObject var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
     let rule: RoutingRule
     var isCompact: Bool = false
     let onOpenAdvanced: () -> Void
@@ -324,6 +332,31 @@ private struct RuleCardRow: View {
 
     private var hasURLCondition: Bool {
         rule.urlMatchMode != .any && !rule.urlPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 当规则仅通过网址/域名匹配（不限来源应用）时，直接将域名提升到左侧胶囊主角位，彻底消除多余的“任意应用”与刺眼副行
+    private var isURLOnlyRule: Bool {
+        rule.sourceApps.isEmpty && hasURLCondition
+    }
+
+    private var hasExtraFooterTags: Bool {
+        let hasCustomNote = !rule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let needsURLFooter = hasURLCondition && !isURLOnlyRule
+        return needsURLFooter || hasCustomNote || rule.sourceApps.count > 1 || isUnconfiguredDraft
+    }
+
+    private var cardBackgroundFill: Color {
+        if isUnconfiguredDraft {
+            return Color.accentColor.opacity(0.08)
+        }
+        return colorScheme == .light ? Color.white.opacity(0.46) : Color.primary.opacity(0.055)
+    }
+
+    private var cardBorderStroke: Color {
+        if isUnconfiguredDraft {
+            return Color.accentColor.opacity(0.45)
+        }
+        return colorScheme == .light ? Color.black.opacity(0.09) : Color.primary.opacity(0.12)
     }
 
     private var isSourcePopoverPresented: Binding<Bool> {
@@ -357,21 +390,17 @@ private struct RuleCardRow: View {
         )
     }
 
-    private var hasExtraFooterTags: Bool {
-        let hasCustomNote = !rule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasURLCondition || hasCustomNote || rule.sourceApps.count > 1 || isUnconfiguredDraft
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: isCompact ? 8 : 12) {
-                // 左侧：与右侧完全对称的高级胶囊下拉按钮（高清图标 + 完整应用名 + 右侧 [⌄]）
+                // 左侧：与右侧完全对称的高级胶囊下拉按钮（高清图标 + 完整应用名/域名 + 右侧 [⌄]）
                 Button {
                     isSourcePopoverPresented.wrappedValue = true
                 } label: {
                     SourceAppDropdownPill(
                         rule: rule,
                         isUnconfiguredDraft: isUnconfiguredDraft,
+                        isURLOnlyRule: isURLOnlyRule,
                         title: primarySourceTitle
                     )
                 }
@@ -496,22 +525,30 @@ private struct RuleCardRow: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
-                    if hasURLCondition {
-                        Text("\(rule.urlMatchMode.displayTitle)：\(rule.urlPattern)")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.85))
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
+                    if hasURLCondition && !isURLOnlyRule {
+                        HStack(spacing: 4) {
+                            Image(systemName: "link")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("\(rule.urlMatchMode.displayTitle) · \(rule.urlPattern)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(Color.primary.opacity(0.08))
+                        .foregroundColor(.primary.opacity(0.82))
+                        .overlay(
+                            Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 0.8)
+                        )
+                        .clipShape(Capsule())
                     }
                     let customNote = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !customNote.isEmpty {
                         Text(customNote)
                             .font(.system(size: 10.5))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.secondary.opacity(0.14))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(Color.primary.opacity(0.06))
                             .foregroundColor(.secondary)
                             .clipShape(Capsule())
                     }
@@ -523,14 +560,11 @@ private struct RuleCardRow: View {
         .padding(.vertical, 11)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isUnconfiguredDraft ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.055))
+                .fill(cardBackgroundFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(
-                    isUnconfiguredDraft ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.12),
-                    lineWidth: 1
-                )
+                .stroke(cardBorderStroke, lineWidth: 1)
         )
         .opacity(rule.isEnabled || isUnconfiguredDraft ? 1.0 : 0.56)
     }
@@ -539,8 +573,11 @@ private struct RuleCardRow: View {
         if isUnconfiguredDraft {
             return "选择来源应用…"
         }
+        if isURLOnlyRule {
+            return rule.urlPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if rule.sourceApps.isEmpty {
-            return "任意应用"
+            return "全部应用"
         }
         if rule.sourceApps.count == 1 {
             return rule.sourceApps[0].name
@@ -588,9 +625,21 @@ private struct RuleCardRow: View {
 // MARK: - 左侧来源应用精致胶囊按钮（与右侧 BrowserDropdownPill 完全同款对称）
 
 private struct SourceAppDropdownPill: View {
+    @Environment(\.colorScheme) private var colorScheme
     let rule: RoutingRule
     let isUnconfiguredDraft: Bool
+    let isURLOnlyRule: Bool
     let title: String
+
+    private var pillFill: Color {
+        if isUnconfiguredDraft { return Color.accentColor.opacity(0.10) }
+        return colorScheme == .light ? Color.white.opacity(0.58) : Color.primary.opacity(0.065)
+    }
+
+    private var pillStroke: Color {
+        if isUnconfiguredDraft { return Color.accentColor.opacity(0.55) }
+        return colorScheme == .light ? Color.black.opacity(0.11) : Color.primary.opacity(0.14)
+    }
 
     var body: some View {
         HStack(spacing: 9) {
@@ -607,25 +656,23 @@ private struct SourceAppDropdownPill: View {
                     .font(.system(size: 16))
                     .foregroundColor(.accentColor)
                     .frame(width: 22, height: 22)
+            } else if isURLOnlyRule {
+                RuleSymbolBadgeView(systemName: "link", tint: .accentColor, size: 22)
             } else {
-                AppIconView(
-                    bundleId: nil,
-                    appPath: nil,
-                    fallbackSymbol: "globe.asia.australia.fill",
-                    size: 22
-                )
+                RuleSymbolBadgeView(systemName: "square.grid.2x2", tint: .secondary, size: 22)
             }
 
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(isUnconfiguredDraft ? .accentColor : .primary)
                 .lineLimit(1)
+                .truncationMode(.tail)
 
             Spacer(minLength: 6)
 
             ZStack {
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(isUnconfiguredDraft ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08))
+                    .fill(isUnconfiguredDraft ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.075))
                     .frame(width: 18, height: 18)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .bold))
@@ -638,23 +685,33 @@ private struct SourceAppDropdownPill: View {
         .frame(minWidth: 118, maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(isUnconfiguredDraft ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.065))
+                .fill(pillFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(isUnconfiguredDraft ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.14), lineWidth: 1)
+                .stroke(pillStroke, lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .help(isURLOnlyRule ? "\(rule.urlMatchMode.displayTitle)：\(title)（来自全部应用）" : title)
     }
 }
 
 // MARK: - 精致原生质感的目标浏览器下拉按钮（固定视觉，永不被系统吞样式）
 
 private struct BrowserDropdownPill: View {
+    @Environment(\.colorScheme) private var colorScheme
     let action: RuleAction
     let target: BrowserTarget
     var width: CGFloat? = nil
     var compactIconOnly: Bool = false
+
+    private var pillFill: Color {
+        colorScheme == .light ? Color.white.opacity(0.58) : Color.primary.opacity(0.065)
+    }
+
+    private var pillStroke: Color {
+        colorScheme == .light ? Color.black.opacity(0.11) : Color.primary.opacity(0.14)
+    }
 
     var body: some View {
         HStack(spacing: compactIconOnly ? 6 : 9) {
@@ -673,10 +730,7 @@ private struct BrowserDropdownPill: View {
                         .lineLimit(1)
                 }
             case .askWithHUD:
-                Image(systemName: "rectangle.grid.3x2.fill")
-                    .font(.system(size: 14))
-                    .foregroundColor(.purple)
-                    .frame(width: 22, height: 22)
+                RuleSymbolBadgeView(systemName: "rectangle.grid.3x2.fill", tint: .purple, size: 22)
                 if !compactIconOnly {
                     Text("弹出选择器询问")
                         .font(.system(size: 13, weight: .medium))
@@ -684,10 +738,7 @@ private struct BrowserDropdownPill: View {
                         .lineLimit(1)
                 }
             case .copyURL:
-                Image(systemName: "doc.on.doc.fill")
-                    .font(.system(size: 14))
-                    .foregroundColor(.teal)
-                    .frame(width: 22, height: 22)
+                RuleSymbolBadgeView(systemName: "doc.on.doc.fill", tint: .teal, size: 22)
                 if !compactIconOnly {
                     Text("仅复制链接")
                         .font(.system(size: 13, weight: .medium))
@@ -702,7 +753,7 @@ private struct BrowserDropdownPill: View {
 
             ZStack {
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(Color.primary.opacity(0.08))
+                    .fill(Color.primary.opacity(0.075))
                     .frame(width: 18, height: 18)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .bold))
@@ -719,11 +770,11 @@ private struct BrowserDropdownPill: View {
         )
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.primary.opacity(0.065))
+                .fill(pillFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                .stroke(pillStroke, lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .help(action == .openInBrowser ? target.summaryLabel : action.displayTitle)

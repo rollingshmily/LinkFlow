@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var appState: AppState
     @ObservedObject private var updateManager: UpdateManager
+    @Environment(\.colorScheme) private var colorScheme
 
     init(appState: AppState) {
         self.appState = appState
@@ -432,11 +433,11 @@ struct SettingsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.055))
+        .background(colorScheme == .light ? Color.white.opacity(0.46) : Color.primary.opacity(0.055))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.11), lineWidth: 1)
+                .stroke(colorScheme == .light ? Color.black.opacity(0.09) : Color.primary.opacity(0.11), lineWidth: 1)
         )
     }
 }

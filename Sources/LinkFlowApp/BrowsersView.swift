@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BrowsersView: View {
     @ObservedObject var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -119,11 +120,11 @@ struct BrowsersView: View {
                     .padding(.vertical, 10)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.primary.opacity(0.05))
+                            .fill(colorScheme == .light ? Color.white.opacity(0.46) : Color.primary.opacity(0.05))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+                            .stroke(colorScheme == .light ? Color.black.opacity(0.09) : Color.primary.opacity(0.10), lineWidth: 1)
                     )
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
